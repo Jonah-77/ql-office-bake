@@ -55,16 +55,32 @@ namespace QuickLook.Plugin.OfficeBake
                 var current = 0;
 
                 Action show = null;
+                Action fit = null;
+
+                // A FlowDocument keeps the page width it was laid out with, so a
+                // window that opens at one size and is then resized would leave the
+                // text in a narrow column with the page edge cutting through the
+                // middle of the viewer. Re-fit on every layout pass instead.
+                fit = () =>
+                {
+                    var doc = document.Document;
+                    if (doc == null) return;
+
+                    var available = document.ActualWidth - document.Padding.Left - document.Padding.Right;
+                    doc.PageWidth = available > 240 ? available : 240;
+                };
+
                 show = () =>
                 {
                     var chapter = chapters[current];
                     document.Document = chapter.Build(dark, archive);
                     document.Document.FontFamily = new FontFamily("Microsoft YaHei UI, Microsoft YaHei, Segoe UI");
 
-                    // one column as wide as the viewer; PageWidth stays auto so the
-                    // text follows the window instead of a fixed page size
+                    // one column as wide as the viewer, so the text follows the
+                    // window instead of a fixed page size
                     document.Document.ColumnWidth = double.PositiveInfinity;
                     document.Document.PagePadding = new Thickness(0);
+                    fit();
 
                     if (chapter.Links.Count > 0)
                     {
@@ -75,6 +91,8 @@ namespace QuickLook.Plugin.OfficeBake
                         });
                     }
                 };
+
+                document.SizeChanged += (sender, e) => fit();
 
                 document.SetValue(ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollBarVisibility.Disabled);
 
@@ -113,11 +131,24 @@ namespace QuickLook.Plugin.OfficeBake
                 Grid.SetColumn(list, 0);
                 split.Children.Add(list);
 
-                var separator = new Border { Width = 1, Background = ViewKit.Hairline(dark), Margin = new Thickness(0, 6, 0, 6) };
+                // the hairline gets its own 1px column: a fixed-width border with the
+                // default Stretch alignment would sit centred in the text column and
+                // draw a line straight through the middle of the page
+                var separator = new Border
+                {
+                    Width = 1,
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Background = ViewKit.Hairline(dark),
+                    Margin = new Thickness(0, 6, 0, 6),
+                };
                 var right = new Grid();
+                right.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                right.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                Grid.SetColumn(separator, 0);
                 right.Children.Add(separator);
-                Grid.SetColumn(right, 1);
+                Grid.SetColumn(document, 1);
                 right.Children.Add(document);
+                Grid.SetColumn(right, 1);
                 split.Children.Add(right);
 
                 var subtitle = string.Format(

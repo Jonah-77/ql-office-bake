@@ -48,7 +48,11 @@ start if a preview crashes mid-flight.
 
 For the takeover formats nothing is shelled out to another plugin: the shim puts
 its own `FrameworkElement` into `ContextObject.ViewerContent`. No Syncfusion, no
-WebView, no reflection.
+WebView, no reflection. Each kind asks for its own window size — a file list
+780×460 (torrent) or 880×580 (tar), a page-shaped 820×900 for a book, 900×660 for
+a mesh. The size has to be set in `Prepare`, not `View`: QuickLook builds the
+window in between, so a size assigned in `View` arrives too late and every
+takeover preview opens at the 400×200 fallback.
 
 ### Word: rotation and flips are baked into the pixels
 

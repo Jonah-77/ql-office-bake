@@ -73,9 +73,17 @@ namespace QuickLook.Plugin.OfficeBake
 
             var yaw = new AxisAngleRotation3D(new Vector3D(0, 1, 0), -30);
             var pitch = new AxisAngleRotation3D(new Vector3D(1, 0, 0), 12);
+
+            // Rotating about the world origin moves a model that was not modelled
+            // around its own centre right off the camera axis, which is why a cube
+            // built from (0,0,0) to (1,1,1) used to sit in the left half of the
+            // window. Pivot the rotations on the bounding-sphere centre instead.
+            var centre = mesh.Bounds.Center;
             var transforms = new Transform3DGroup();
+            transforms.Children.Add(new TranslateTransform3D(-centre.X, -centre.Y, -centre.Z));
             transforms.Children.Add(new RotateTransform3D(pitch));
             transforms.Children.Add(new RotateTransform3D(yaw));
+            transforms.Children.Add(new TranslateTransform3D(centre.X, centre.Y, centre.Z));
             model.Transform = transforms;
 
             var bounds = mesh.Bounds;

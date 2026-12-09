@@ -84,16 +84,40 @@ namespace QuickLook.Plugin.OfficeBake
 
         public void Prepare(string path, ContextObject context)
         {
-            if (TakeoverKind(path, Path.GetExtension(path)?.ToLowerInvariant()) != Takeover.None)
+            var kind = TakeoverKind(path, Path.GetExtension(path)?.ToLowerInvariant());
+            if (kind != Takeover.None)
             {
                 context.Title = Path.GetFileName(path);
                 context.IsBusy = true;
+
+                // QuickLook sizes the window from PreferredSize while it is being
+                // created, which happens after Prepare and before View - setting it
+                // in View is too late and leaves every takeover preview at the
+                // 400x200 fallback.
+                context.PreferredSize = PreferredSizeFor(kind);
+                context.CanResize = true;
                 return;
             }
 
             var inner = EnsureInner();
             if (inner == null) Bypass(path, context);
             else _innerPrepare?.Invoke(inner, new object[] { path, context });
+        }
+
+        /// <summary>
+        /// A list of rows wants a wide, moderately tall window; a book wants a
+        /// page-shaped one; a mesh wants room in both directions.
+        /// </summary>
+        private static System.Windows.Size PreferredSizeFor(Takeover kind)
+        {
+            switch (kind)
+            {
+                case Takeover.Torrent: return new System.Windows.Size(780, 460);
+                case Takeover.Archive: return new System.Windows.Size(880, 580);
+                case Takeover.Mesh: return new System.Windows.Size(900, 660);
+                case Takeover.Book: return new System.Windows.Size(820, 900);
+                default: return new System.Windows.Size(900, 640);
+            }
         }
 
         public void View(string path, ContextObject context)
@@ -202,7 +226,7 @@ namespace QuickLook.Plugin.OfficeBake
 
             context.ViewerContent = element;
             context.Title = Path.GetFileName(path);
-            context.PreferredSize = new System.Windows.Size(900, 640);
+            context.PreferredSize = PreferredSizeFor(kind);
             context.CanResize = true;
             context.IsBusy = false;
             Log("View: takeover " + kind + " " + Path.GetFileName(path));
