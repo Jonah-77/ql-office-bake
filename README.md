@@ -153,7 +153,7 @@ the plugin claims to work.
 
 ## Cross-format sweep
 
-`tools/make-format-samples.ps1` builds 47 samples across every format QuickLook
+`tools/make-format-samples.ps1` builds 51 samples across every format QuickLook
 has a plugin for — images, documents, code and text, archives, audio/video,
 fonts, ebooks, 3D models, PE files — and `tools/preview-probe` drives the real
 plugins headlessly to see what each one actually draws:
@@ -183,3 +183,4 @@ probe, not a verdict on the plugin — those still have to be eyeballed.
 ## Licence
 
 MIT.
+
