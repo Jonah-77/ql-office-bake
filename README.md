@@ -151,6 +151,25 @@ Samples whose transform is out of scope come back as `INFO` (file unchanged), so
 a `PASS`/`INFO` run means the preview and the real application agree everywhere
 the plugin claims to work.
 
+## Cross-format sweep
+
+`tools/make-format-samples.ps1` builds 47 samples across every format QuickLook
+has a plugin for — images, documents, code and text, archives, audio/video,
+fonts, ebooks, 3D models, PE files — and `tools/preview-probe` drives the real
+plugins headlessly to see what each one actually draws:
+
+```
+pwsh -File tools\make-format-samples.ps1
+pwsh -File tools\preview-probe\run-probe.ps1 -Root <sample folder>
+```
+
+The probe loads the installed plugin folder, picks the plugin by the same
+priority rule QuickLook uses, then runs `Init` → `Prepare` → attach the content
+to a real host window → `View`, waits, and saves a PNG plus timings and any
+exception. Formats whose renderer needs the compositor (video, WebView, 3D
+surfaces, PDF) come back black or with an exception, which is a limit of the
+probe, not a verdict on the plugin — those still have to be eyeballed.
+
 ## Limitations
 
 - Only exact quarter turns are baked. Arbitrary angles and cropped (`srcRect`)
