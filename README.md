@@ -1,7 +1,7 @@
 # ql-office-bake
 
 Two QuickLook preview bugs, fixed by rewriting the document before the renderer
-sees it.
+sees it — plus a third one found while sweeping every format QuickLook supports.
 
 - **Word**: pictures rotated 90/180/270 degrees, or flipped, in Word are
   previewed lying flat / unmirrored. The transform lives in `<a:xfrm rot="…"
@@ -10,8 +10,12 @@ sees it.
 - **Excel**: formula cells show `0` when the workbook has no cached results.
   `OpenExcel()` in the OfficeViewer plugin calls `SuspendFormulaCalculation()`,
   so a cell whose `<v>` is empty has nothing to display.
+- **PowerPoint**: every Chinese character disappears from the preview. Slides are
+  converted to PDF by Syncfusion `PresentationToPdfConverter`, which only reads
+  `<a:ea typeface="…">` and never falls back to the per-script fonts the stock
+  Office theme declares instead.
 
-Both are upstream limitations rather than QuickLook bugs (see QL-Win/QuickLook
+All three are upstream limitations rather than QuickLook bugs (see QL-Win/QuickLook
 #2077 and #2078, both closed as `upstream`), which is why the fix ships as a
 higher-priority third-party plugin instead of a patch to core.
 
@@ -26,7 +30,9 @@ QuickLook
        ├─ qlbake.exe rotation  src.docx dst.docx       Rust: bake pixels
        ├─ qlbake.exe scan      book.xlsx               Rust: find empty <v>
        ├─ Syncfusion XlsIO                             compute the missing values
-       └─ qlbake.exe formula   src.xlsx dst.xlsx v.json Rust: write them back
+       ├─ qlbake.exe formula   src.xlsx dst.xlsx v.json Rust: write them back
+       ├─ qlbake.exe needs-ea-font deck.pptx            Rust: is the CJK slot empty?
+       └─ qlbake.exe pptx      src.pptx dst.pptx        Rust: fill the theme's <a:ea>
             ↓
        QuickLook.Plugin.OfficeViewer (reflected) renders the temporary copy
 ```
@@ -47,6 +53,21 @@ needed, and shifts `posOffset` so the picture keeps the centre Word gave it.
 180-degree rotations and plain flips keep their box; 90 and 270 swap width and
 height. A flip combined with a quarter turn is applied as mirror-then-rotate,
 which is what Word shows.
+
+### PowerPoint: the theme gets an East Asian font
+
+`.pptx` is not rendered by a WPF control but converted to PDF first, and the
+converter resolves fonts through `<a:ea typeface="…">` only. A deck saved with the
+stock theme carries `<a:ea typeface=""/>` (the Chinese face lives in
+`<a:font script="Hans" typeface="宋体"/>` instead), so `PresentationToPdfConverter`
+renders the Latin part of every run and silently drops the rest — the title
+`QuickLook 预览样本` comes out as `QuickLook`, and a Chinese-only subtitle line
+vanishes completely.
+
+`needs-ea-font` reports whether any `ppt/theme/*.xml` still has an empty slot;
+`pptx` fills it with the deck's own `script="Hans"` face (`Microsoft YaHei` when
+the theme does not name one) and repacks the package. Nothing else changes, so
+Latin text keeps the font it asked for and the deck opens the same in PowerPoint.
 
 ### Excel: values are computed once, then written back
 
@@ -104,6 +125,8 @@ qlbake has-rotation <file.docx>                  exit 0 when a 90/180/270 rotati
 qlbake rotation     <src.docx> <dst.docx>        bake rotation into pixels
 qlbake scan         <file.xlsx>                  JSON: sheets and cells without cached values
 qlbake formula      <src.xlsx> <dst.xlsx> <values.json>
+qlbake needs-ea-font <file.pptx>                 exit 0 when a theme has an empty CJK slot
+qlbake pptx         <src.pptx> <dst.pptx>        fill the theme's East Asian font
 qlbake version
 ```
 
@@ -176,6 +199,9 @@ probe, not a verdict on the plugin — those still have to be eyeballed.
   pictures are left untouched — the renderer still decides those.
 - Pictures inside groups (`grpSp`, `wgp`) are skipped: they need group-space math.
 - `.doc`, `.rtf` and legacy formats are not handled.
+- The PowerPoint path only fills the theme's `<a:ea>` slot; a run that sets its
+  own empty `<a:ea>` (rare, but Word-made decks can) is left as is. Slides whose
+  Chinese text does render are passed through untouched.
 - The formula path still needs Syncfusion XlsIO to evaluate; the Rust side never
   guesses a result. If XlsIO cannot compute a cell, it stays empty and keeps
   rendering as it did before.

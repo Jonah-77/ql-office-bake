@@ -7,6 +7,7 @@
 
 mod formula;
 mod pkg;
+mod pptx;
 mod rotation;
 mod xml;
 
@@ -21,6 +22,8 @@ usage:
   qlbake rotation     <src.docx> <dst.docx>    bake picture rotation into pixels
   qlbake scan         <file.xlsx>              print the formula cells without cached values
   qlbake formula      <src.xlsx> <dst.xlsx> <values.json>
+  qlbake needs-ea-font <file.pptx>             exit 0 when the theme has an empty East Asian slot
+  qlbake pptx         <src.pptx> <dst.pptx>    fill the theme's East Asian font
   qlbake version
 ";
 
@@ -35,6 +38,8 @@ fn main() -> ExitCode {
         "formula" if args.len() == 4 => {
             formula(Path::new(&args[1]), Path::new(&args[2]), Path::new(&args[3]))
         }
+        "needs-ea-font" if args.len() == 2 => return needs_ea_font(Path::new(&args[1])),
+        "pptx" if args.len() == 3 => slides(Path::new(&args[1]), Path::new(&args[2])),
         "version" => {
             println!("qlbake {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
@@ -77,8 +82,7 @@ fn rotation(src: &Path, dst: &Path) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn scan(path: &Path) -> anyhow::Result<ExitCode> {
-    let result = formula::scan(path)?;
+fn scan(path: &Path) -> anyhow::Result<ExitCode> {    let result = formula::scan(path)?;
     println!("{}", serde_json::to_string(&result)?);
     Ok(ExitCode::SUCCESS)
 }
@@ -94,5 +98,28 @@ fn formula(src: &Path, dst: &Path, values_path: &Path) -> anyhow::Result<ExitCod
     }
 
     eprintln!("qlbake: filled {} formula cell(s)", filled);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn needs_ea_font(path: &Path) -> ExitCode {
+    match pptx::needs_bake(path) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(_) => ExitCode::from(2),
+    }
+}
+
+fn slides(src: &Path, dst: &Path) -> anyhow::Result<ExitCode> {
+    if !pptx::needs_bake(src)? {
+        return Ok(ExitCode::from(1));
+    }
+
+    let themes = pptx::bake(src, dst)?;
+    if themes == 0 {
+        let _ = std::fs::remove_file(dst);
+        return Ok(ExitCode::from(1));
+    }
+
+    eprintln!("qlbake: filled the East Asian font in {} theme(s)", themes);
     Ok(ExitCode::SUCCESS)
 }

@@ -81,6 +81,21 @@ namespace QuickLook.Plugin.OfficeBake
                    && File.Exists(destination);
         }
 
+        /// <summary>
+        /// True when the deck's theme leaves the East Asian font slot empty, which
+        /// makes Syncfusion drop every CJK run from the converted PDF.
+        /// </summary>
+        public static bool HasEmptyThemeFont(string path)
+        {
+            return Run("needs-ea-font " + Quote(path), out _) == 0;
+        }
+
+        public static bool BakeSlides(string source, string destination)
+        {
+            return Run("pptx " + Quote(source) + " " + Quote(destination), out _) == 0
+                   && File.Exists(destination);
+        }
+
         public static bool BakeFormula(string source, string destination, string valuesPath)
         {
             var arguments = "formula " + Quote(source) + " " + Quote(destination) + " " + Quote(valuesPath);

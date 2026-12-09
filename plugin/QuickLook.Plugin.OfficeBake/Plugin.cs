@@ -20,6 +20,7 @@ namespace QuickLook.Plugin.OfficeBake
 
         private static readonly string[] WordFormats = { ".docx", ".docm" };
         private static readonly string[] SpreadsheetFormats = { ".xlsx", ".xlsm" };
+        private static readonly string[] SlideFormats = { ".pptx", ".pptm" };
 
         private static Type _innerType;
         private static bool _innerTypeSearched;
@@ -61,6 +62,10 @@ namespace QuickLook.Plugin.OfficeBake
 
             // spreadsheets: only take over when the stock preview would show zeros
             if (SpreadsheetFormats.Contains(normalized)) return BakeRunner.HasStaleFormulaCells(path);
+
+            // decks: only take over when the theme has no East Asian font, in which
+            // case the converted PDF loses every Chinese character
+            if (SlideFormats.Contains(normalized)) return BakeRunner.HasEmptyThemeFont(path);
 
             return false;
         }
@@ -142,6 +147,10 @@ namespace QuickLook.Plugin.OfficeBake
             else if (SpreadsheetFormats.Contains(extension))
             {
                 baked = BakeSheet(path, temporary);
+            }
+            else if (SlideFormats.Contains(extension))
+            {
+                if (BakeRunner.HasEmptyThemeFont(path)) baked = BakeRunner.BakeSlides(path, temporary);
             }
 
             if (!baked)
