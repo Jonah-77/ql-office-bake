@@ -1,5 +1,5 @@
 param(
-    [string]$Root = 'C:\Users\Jx\Desktop\QuickLook预览测试\各格式样本',
+    [string]$Root = (Join-Path ([Environment]::GetFolderPath('Desktop')) 'QuickLook预览测试\各格式样本'),
     [string]$Probe = "$env:TEMP\ql-probe\bin\Release\net462\ql-probe.exe",
     [string]$OutDir = "$env:TEMP\probe-v2"
 )
@@ -30,4 +30,5 @@ foreach ($file in $files) {
 }
 
 Add-Content -LiteralPath $logPath -Value 'DONE' -Encoding utf8
+
 
