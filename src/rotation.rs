@@ -39,8 +39,12 @@ pub fn is_bakeable_part(name: &str) -> bool {
     )
 }
 
-/// Cheap read-only pre-scan: does any part carry a 90/180/270 degree rotation?
-pub fn has_quarter_turn(path: &Path) -> bool {
+/// Cheap read-only pre-scan: is there anything here we know how to bake?
+///
+/// A picture qualifies when it carries a quarter turn or a flip. Both look the
+/// same to the renderer: the attribute is ignored, so the pixels have to carry
+/// the transform.
+pub fn has_bakeable_transform(path: &Path) -> bool {
     let Ok(mut package) = pkg::open(path) else {
         // A failed pre-scan must not block the real pass.
         return true;
@@ -58,6 +62,10 @@ pub fn has_quarter_turn(path: &Path) -> bool {
             continue;
         };
 
+        if contains_flip(&xml) {
+            return true;
+        }
+
         for rot in rot_attributes(&xml) {
             if rot % QUARTER_TURN != 0 {
                 continue;
@@ -66,6 +74,23 @@ pub fn has_quarter_turn(path: &Path) -> bool {
                 continue;
             }
             return true;
+        }
+    }
+
+    false
+}
+
+/// `flipH="1"` / `flipV="true"` — the renderer ignores these as well.
+fn contains_flip(xml: &str) -> bool {
+    for name in ["flipH", "flipV"] {
+        let needle = format!("{}=\"", name);
+        let mut rest = xml;
+        while let Some(position) = rest.find(&needle) {
+            let after = &rest[position + needle.len()..];
+            if after.starts_with('1') || after.starts_with("true") {
+                return true;
+            }
+            rest = &after[1..];
         }
     }
 
@@ -201,27 +226,25 @@ fn bake_picture(
     let Some(transform) = document.first_child(shape_properties, "xfrm", NS_A) else {
         return Ok(false);
     };
-    let Some(rot) = document
+
+    let rot = document
         .attr(transform, None, "rot")
         .and_then(|value| value.parse::<i64>().ok())
-    else {
-        return Ok(false);
-    };
+        .unwrap_or(0);
 
     if rot % QUARTER_TURN != 0 {
         return Ok(false);
     }
     let quarters = ((rot % FULL_TURN) + FULL_TURN) % FULL_TURN / QUARTER_TURN;
-    if quarters == 0 {
+
+    let flip_h = is_true(document.attr(transform, None, "flipH"));
+    let flip_v = is_true(document.attr(transform, None, "flipV"));
+
+    if quarters == 0 && !flip_h && !flip_v {
         return Ok(false);
     }
 
-    // flips and crops would need extra bookkeeping around the pixel rotation
-    if document.attr(transform, None, "flipH") == Some("1")
-        || document.attr(transform, None, "flipV") == Some("1")
-    {
-        return Ok(false);
-    }
+    // crops need bookkeeping around the pixels we are about to rewrite
     if document.first_descendant(picture, "srcRect", NS_A).is_some() {
         return Ok(false);
     }
@@ -243,21 +266,27 @@ fn bake_picture(
         return Ok(false);
     }
 
-    let Some(rotated) = rotate_image(&bytes, quarters, &extension) else {
+    let Some(transformed) = transform_image(&bytes, quarters, flip_h, flip_v, &extension) else {
         return Ok(false);
     };
 
     let new_media = unique_media_name(existing, &media_name);
     existing.insert(new_media.clone());
-    additions.push((new_media.clone(), rotated));
+    additions.push((new_media.clone(), transformed));
 
     let new_rel_id = add_image_relationship(relationships, part_name, &new_media);
     document.set_attr(blip, Some("r"), "embed", &new_rel_id);
 
     update_geometry(document, picture, transform, quarters);
     document.remove_attr(transform, None, "rot");
+    document.remove_attr(transform, None, "flipH");
+    document.remove_attr(transform, None, "flipV");
 
     Ok(true)
+}
+
+fn is_true(value: Option<&str>) -> bool {
+    matches!(value, Some("1") | Some("true"))
 }
 
 // ---------------------------------------------------------------- geometry
@@ -340,20 +369,37 @@ fn is_supported_image(extension: &str) -> bool {
     )
 }
 
-/// `quarters` counts clockwise quarter turns, matching `RotateFlipType` in the
-/// previous implementation (90 = clockwise 90).
-fn rotate_image(data: &[u8], quarters: i64, extension: &str) -> Option<Vec<u8>> {
+/// Applies the shape transform to the pixels.
+///
+/// OOXML composes it as translate · rotate · flip · scale, so the mirror happens
+/// first in the picture's own space and the quarter turns come after that.
+/// `quarters` counts clockwise quarter turns, matching `RotateFlipType`.
+fn transform_image(
+    data: &[u8],
+    quarters: i64,
+    flip_h: bool,
+    flip_v: bool,
+    extension: &str,
+) -> Option<Vec<u8>> {
     let source = ImageReader::new(Cursor::new(data))
         .with_guessed_format()
         .ok()?
         .decode()
         .ok()?;
 
+    let mut image = source;
+    if flip_h {
+        image = image.fliph();
+    }
+    if flip_v {
+        image = image.flipv();
+    }
+
     let rotated = match quarters {
-        1 => source.rotate90(),
-        2 => source.rotate180(),
-        3 => source.rotate270(),
-        _ => return None,
+        1 => image.rotate90(),
+        2 => image.rotate180(),
+        3 => image.rotate270(),
+        _ => image,
     };
 
     let mut buffer = Vec::new();
@@ -442,7 +488,7 @@ fn add_image_relationship(relationships: &mut Document, part_name: &str, media_n
         relationship,
         None,
         "Type",
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
+        crate::xml::REL_TYPE_IMAGE,
     );
     relationships.set_attr(relationship, None, "Target", &target);
 
@@ -542,6 +588,17 @@ mod tests {
     fn scans_rotation_attributes() {
         let xml = r#"<a:xfrm rot="5400000"><a:xfrm rot="21600000"/>"#;
         assert_eq!(rot_attributes(xml), vec![5_400_000, 21_600_000]);
+    }
+
+    #[test]
+    fn detects_flips() {
+        assert!(contains_flip(r#"<a:xfrm flipH="1"/>"#));
+        assert!(contains_flip(r#"<a:xfrm flipV="true"/>"#));
+        assert!(!contains_flip(r#"<a:xfrm flipH="0" flipV="0"/>"#));
+        assert!(!contains_flip(r#"<a:xfrm/>"#));
+        assert!(is_true(Some("1")));
+        assert!(!is_true(Some("0")));
+        assert!(!is_true(None));
     }
 
     #[test]

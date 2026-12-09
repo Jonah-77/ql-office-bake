@@ -55,7 +55,7 @@ fn main() -> ExitCode {
 }
 
 fn has_rotation(path: &Path) -> ExitCode {
-    if rotation::has_quarter_turn(path) {
+    if rotation::has_bakeable_transform(path) {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
@@ -63,7 +63,7 @@ fn has_rotation(path: &Path) -> ExitCode {
 }
 
 fn rotation(src: &Path, dst: &Path) -> anyhow::Result<ExitCode> {
-    if !rotation::has_quarter_turn(src) {
+    if !rotation::has_bakeable_transform(src) {
         return Ok(ExitCode::from(1));
     }
 

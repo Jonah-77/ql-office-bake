@@ -35,7 +35,7 @@ pub struct SheetScan {
 /// One computed value, keyed by sheet name then cell reference.
 #[derive(Debug, Deserialize)]
 pub struct BakedValue {
-    /// `n` number, `str` text, `b` boolean
+    /// `n` number, `str` text, `b` boolean, `e` error literal (e.g. `#DIV/0!`)
     pub k: String,
     pub v: serde_json::Value,
 }
@@ -164,6 +164,10 @@ fn patch_sheet(document: &mut Document, values: &HashMap<String, BakedValue>) ->
                 Some(text) if !text.is_empty() => text.to_owned(),
                 _ => continue,
             },
+            "e" => match value.v.as_str() {
+                Some(text) if !text.is_empty() => text.to_owned(),
+                _ => continue,
+            },
             _ => continue,
         };
 
@@ -171,6 +175,7 @@ fn patch_sheet(document: &mut Document, values: &HashMap<String, BakedValue>) ->
         match value.k.as_str() {
             "str" => document.set_attr(cell, None, "t", "str"),
             "b" => document.set_attr(cell, None, "t", "b"),
+            "e" => document.set_attr(cell, None, "t", "e"),
             _ => {}
         }
 
@@ -339,5 +344,23 @@ mod tests {
         assert!(rendered.contains(r#"<c r="B15" s="15" t="n"/>"#));
         assert!(rendered.contains(r#"<c r="C15" s="15"><f>SUM(C4:C14)</f><v>1234.5</v></c>"#));
         assert!(rendered.contains(r#"<c r="D15" t="str"><f>A1&amp;"kg"</f><v>48kg</v></c>"#));
+    }
+
+    #[test]
+    fn writes_error_literals() {
+        let xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="5"><c r="C5"><f>1/0</f><v /></c></row></sheetData></worksheet>"#;
+
+        let mut doc = document(xml);
+        let mut values: HashMap<String, BakedValue> = HashMap::new();
+        values.insert(
+            "C5".to_string(),
+            BakedValue {
+                k: "e".to_string(),
+                v: serde_json::json!("#DIV/0!"),
+            },
+        );
+
+        assert_eq!(patch_sheet(&mut doc, &values), 1);
+        assert!(doc.to_string().contains(r#"<c r="C5" t="e"><f>1/0</f><v>#DIV/0!</v></c>"#));
     }
 }

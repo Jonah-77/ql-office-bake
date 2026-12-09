@@ -3,9 +3,10 @@
 Two QuickLook preview bugs, fixed by rewriting the document before the renderer
 sees it.
 
-- **Word**: pictures rotated 90/180/270 degrees in Word are previewed lying flat.
-  The rotation lives in `<a:xfrm rot="...">`, and Syncfusion `SfRichTextBoxAdv` —
-  the control behind QuickLook's OfficeViewer — ignores it.
+- **Word**: pictures rotated 90/180/270 degrees, or flipped, in Word are
+  previewed lying flat / unmirrored. The transform lives in `<a:xfrm rot="…"
+  flipH="1">`, and Syncfusion `SfRichTextBoxAdv` — the control behind
+  QuickLook's OfficeViewer — ignores it.
 - **Excel**: formula cells show `0` when the workbook has no cached results.
   `OpenExcel()` in the OfficeViewer plugin calls `SuspendFormulaCalculation()`,
   so a cell whose `<v>` is empty has nothing to display.
@@ -35,21 +36,34 @@ OfficeViewer through reflection. The original file is never touched; the
 temporary copy is deleted on `Cleanup` and pruned on the next start if a preview
 crashes mid-flight.
 
-### Word: rotation is baked into the pixels
+### Word: rotation and flips are baked into the pixels
 
-For every picture with a quarter-turn `rot`, the helper decodes the image,
-rotates it, writes it as a new media part, adds a relationship for it, points
-`r:embed` at the new relationship, removes `rot`, swaps `wp:extent` / `a:ext`,
-and shifts `posOffset` so the picture keeps the centre Word gave it.
+For every picture with a quarter-turn `rot` or a `flipH`/`flipV` flag, the helper
+decodes the image, mirrors first and then rotates (the order OOXML applies them),
+writes it as a new media part, adds a relationship for it, points `r:embed` at the
+new relationship, removes `rot`/`flipH`/`flipV`, swaps `wp:extent` / `a:ext` when
+needed, and shifts `posOffset` so the picture keeps the centre Word gave it.
 
-180-degree rotations keep their box; 90 and 270 swap width and height.
+180-degree rotations and plain flips keep their box; 90 and 270 swap width and
+height. A flip combined with a quarter turn is applied as mirror-then-rotate,
+which is what Word shows.
 
 ### Excel: values are computed once, then written back
 
 `scan` reports which cells hold a formula with a missing or empty `<v>`. The shim
 computes those values with XlsIO and hands them back as JSON; `formula` writes
 them into the sheet XML and repacks the workbook. Strings get `t="str"`,
-booleans `t="b"`, numbers lose the `t` attribute.
+booleans `t="b"`, error literals (`#DIV/0!`) `t="e"`, numbers lose the `t`
+attribute.
+
+Two value-type details that decide whether the preview matches Excel:
+
+- dates are written back as serial numbers (`46365`), not as pre-formatted text.
+  The display format belongs to the cell style; if a cell has a date format it
+  renders as a date, and if it has `General` — like Excel — it renders the serial.
+- a division by zero arrives from XlsIO as a non-finite number rather than an
+  error flag. Left alone it would render blank, so it is written as the error
+  literal Excel shows.
 
 Two parsing details that a naive implementation gets wrong, and that the test
 suite pins down:
@@ -98,17 +112,49 @@ Exit codes: `0` destination written, `1` nothing to do, `2` unreadable input.
 ## Tests
 
 `cargo test` covers the XML round-trip (namespace prefixes, entity references,
-self-closing forms), stale-cell detection, the patch path, and target/media
-resolution.
+self-closing forms), stale-cell detection, the patch path (numbers, strings,
+error literals) and target/media resolution.
 
 The rotation output was compared against the previous GDI+ implementation on
 90/180/270 fixtures: same dimensions, and identical pixels after
-`RotateFlip`.
+`RotateFlip`; the flip path was checked the same way against `RotateNoneFlipX`.
+
+### Comparing preview against Word and Excel
+
+`tools\` builds a corpus of awkward-but-real documents and checks them against
+the applications themselves:
+
+```powershell
+.\tools\make-samples.ps1      # writes 13 .docx + 10 .xlsx to the Desktop folder
+.\tools\verify-samples.ps1    # opens each one in Word/Excel and compares
+```
+
+`make-samples.ps1` assembles the packages from `tools\template.docx` (an empty
+document that already carries styles/settings/theme) and a generated marker
+image, so every sample is reproducible and carries no real content. The corpus
+covers quarter turns, both flips, a flip combined with a turn, non-quarter
+angles, cropping, header pictures, inline pictures, tables and two pictures in
+one paragraph; on the spreadsheet side: multi-sheet workbooks, text and date
+functions, lookups, conditional counts, booleans, error values, merged cells, a
+workbook that already has cached values, and a 300-row table.
+
+`verify-samples.ps1` uses COM to be the judge:
+
+- Word: opens the original and the baked copy and compares what Word reports for
+  every picture — rotation cleared, displayed size (swapped for quarter turns)
+  and centre position kept within 1.5 pt.
+- Excel: reads the recalculated values from the workbook, compares them cell by
+  cell with the values the plugin wrote into the copy, error cells against their
+  displayed text.
+
+Samples whose transform is out of scope come back as `INFO` (file unchanged), so
+a `PASS`/`INFO` run means the preview and the real application agree everywhere
+the plugin claims to work.
 
 ## Limitations
 
-- Only exact quarter turns are baked. Arbitrary angles, `flipH`/`flipV` and
-  cropped pictures are left untouched — the renderer still decides those.
+- Only exact quarter turns are baked. Arbitrary angles and cropped (`srcRect`)
+  pictures are left untouched — the renderer still decides those.
 - Pictures inside groups (`grpSp`, `wgp`) are skipped: they need group-space math.
 - `.doc`, `.rtf` and legacy formats are not handled.
 - The formula path still needs Syncfusion XlsIO to evaluate; the Rust side never

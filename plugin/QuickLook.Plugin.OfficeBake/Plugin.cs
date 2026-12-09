@@ -7,6 +7,7 @@
 
 using QuickLook.Common.Plugin;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -22,6 +23,7 @@ namespace QuickLook.Plugin.OfficeBake
 
         private static Type _innerType;
         private static bool _innerTypeSearched;
+        private static bool _resolverHooked;
 
         private object _inner;
         private MethodInfo _innerPrepare;
@@ -36,6 +38,7 @@ namespace QuickLook.Plugin.OfficeBake
 
         public void Init()
         {
+            EnsureDependencyResolver();
             Log("Init (helper: " + BakeRunner.ExecutablePath + ")");
             EnsureInner();
             PruneTempFiles(TimeSpan.FromHours(1));
@@ -44,6 +47,8 @@ namespace QuickLook.Plugin.OfficeBake
         public bool CanHandle(string path)
         {
             if (string.IsNullOrEmpty(path) || Directory.Exists(path)) return false;
+
+            EnsureDependencyResolver();
 
             var extension = Path.GetExtension(path);
             if (extension == null) return false;
@@ -178,6 +183,64 @@ namespace QuickLook.Plugin.OfficeBake
         {
             context.Title = Path.GetFileName(path);
             context.IsBusy = false;
+        }
+
+        /// <summary>
+        /// The Syncfusion assemblies live in the OfficeViewer folder, which is not a
+        /// probing path for this assembly. Without this hook the first spreadsheet
+        /// preview fails with FileNotFoundException and the sheet is shown with its
+        /// stale (zero) cached values; the second attempt only works because loading
+        /// the renderer happens to pull XlsIO into the AppDomain.
+        /// </summary>
+        private static void EnsureDependencyResolver()
+        {
+            if (_resolverHooked) return;
+            _resolverHooked = true;
+
+            AppDomain.CurrentDomain.AssemblyResolve += (sender, args) =>
+            {
+                string simpleName;
+                try
+                {
+                    simpleName = new AssemblyName(args.Name).Name;
+                }
+                catch
+                {
+                    return null;
+                }
+
+                if (string.IsNullOrEmpty(simpleName)) return null;
+
+                foreach (var directory in DependencyDirectories())
+                {
+                    var candidate = Path.Combine(directory, simpleName + ".dll");
+                    if (!File.Exists(candidate)) continue;
+
+                    try
+                    {
+                        return Assembly.LoadFrom(candidate);
+                    }
+                    catch (Exception e)
+                    {
+                        Log("AssemblyResolve: " + candidate + " - " + e.Message);
+                    }
+                }
+
+                return null;
+            };
+        }
+
+        private static IEnumerable<string> DependencyDirectories()
+        {
+            var own = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+            if (!string.IsNullOrEmpty(own)) yield return own;
+
+            var baseDirectory = AppDomain.CurrentDomain.BaseDirectory;
+            yield return Path.Combine(baseDirectory, "QuickLook.Plugin", "QuickLook.Plugin.OfficeViewer");
+
+            yield return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "pooi.moe", "QuickLook", "QuickLook.Plugin", "QuickLook.Plugin.OfficeViewer");
         }
 
         private object EnsureInner()

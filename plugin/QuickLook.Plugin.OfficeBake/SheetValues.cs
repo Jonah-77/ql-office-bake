@@ -97,32 +97,129 @@ namespace QuickLook.Plugin.OfficeBake
             try
             {
                 // XlsIO flags describe the result type; CalculatedValue alone comes
-                // back as text, which would turn every number into a string.
-                if (cell.HasFormulaErrorValue) return null;
+                // back as text, which would turn every number into a string. It also
+                // throws on some error cells, so keep it optional.
+                string calculated = null;
+                try { calculated = cell.CalculatedValue; }
+                catch { }
+
+                if (cell.HasFormulaErrorValue)
+                {
+                    // Keep the literal (#DIV/0!, #N/A …): Excel and WPS show the error,
+                    // not a blank cell, and the preview should agree with them.
+                    var literal = cell.FormulaErrorValue;
+                    if (string.IsNullOrEmpty(literal)) literal = calculated;
+                    if (!string.IsNullOrEmpty(literal) && literal[0] == '#') return Error(literal);
+                }
 
                 if (cell.HasFormulaBoolValue)
-                    return "{\"k\":\"b\",\"v\":" + (cell.FormulaBoolValue ? "true" : "false") + "}";
+                    return Boolean(cell.FormulaBoolValue);
 
+                // Some error cells only surface through the formatted text.
+                if (!string.IsNullOrEmpty(calculated) && calculated[0] == '#') return Error(calculated);
+
+                // Dates live in the file as serial numbers; the display format comes
+                // from the cell style. Numbers are checked first because a date cell
+                // often reports both flags and only the serial is reliable.
                 if (cell.HasFormulaNumberValue)
                 {
                     var number = cell.FormulaNumberValue;
-                    if (double.IsNaN(number) || double.IsInfinity(number)) return null;
-                    return "{\"k\":\"n\",\"v\":" + number.ToString("R", CultureInfo.InvariantCulture) + "}";
+
+                    // 1/0 and friends arrive as non-finite numbers rather than an error
+                    // flag; leaving the cell empty would show a blank where Excel shows
+                    // #DIV/0!.
+                    if (double.IsNaN(number) || double.IsInfinity(number)) return Error("#DIV/0!");
+
+                    return Number(number);
+                }
+
+                if (cell.HasFormulaDateTime)
+                {
+                    var moment = cell.FormulaDateTime;
+                    if (moment.Year > 1900)
+                    {
+                        var serial = moment.ToOADate();
+                        if (!double.IsNaN(serial) && !double.IsInfinity(serial)) return Number(serial);
+                    }
                 }
 
                 if (cell.HasFormulaStringValue)
                 {
                     var text = cell.FormulaStringValue;
                     if (string.IsNullOrEmpty(text)) return null;
-                    return "{\"k\":\"str\",\"v\":" + Quote(text) + "}";
+
+                    // A DATE()/TODAY() cell without a date number format sometimes comes
+                    // back pre-formatted as text; Excel shows the serial number there.
+                    if (ReturnsDate(cell.Formula))
+                    {
+                        DateTime moment;
+                        if (DateTime.TryParseExact(text, DateFormats, CultureInfo.InvariantCulture,
+                                DateTimeStyles.None, out moment))
+                        {
+                            return Number(moment.ToOADate());
+                        }
+                    }
+
+                    return Text(text);
                 }
+
+                if (string.IsNullOrEmpty(calculated)) return null;
+
+                if (calculated[0] == '#') return Error(calculated);
+
+                double parsed;
+                if (double.TryParse(calculated, NumberStyles.Any, CultureInfo.InvariantCulture, out parsed))
+                    return Number(parsed);
+
+                return Text(calculated);
             }
             catch
             {
                 return null;
             }
+        }
 
-            return null;
+        private static readonly string[] DateFormats =
+        {
+            "yyyy-MM-dd", "yyyy/M/d", "yyyy-MM-dd HH:mm:ss", "yyyy/M/d HH:mm:ss"
+        };
+
+        private static readonly string[] DateFunctions =
+        {
+            "DATE(", "EDATE(", "TODAY(", "NOW(", "DATEVALUE("
+        };
+
+        private static bool ReturnsDate(string formula)
+        {
+            if (string.IsNullOrEmpty(formula)) return false;
+
+            var trimmed = formula.TrimStart('=', ' ').ToUpperInvariant();
+            foreach (var name in DateFunctions)
+            {
+                if (trimmed.StartsWith(name, StringComparison.Ordinal)) return true;
+            }
+
+            return false;
+        }
+
+        private static string Number(double value)
+        {
+            return "{\"k\":\"n\",\"v\":" + value.ToString("R", CultureInfo.InvariantCulture) + "}";
+        }
+
+        private static string Text(string value)
+        {
+            return "{\"k\":\"str\",\"v\":" + Quote(value) + "}";
+        }
+
+        private static string Boolean(bool value)
+        {
+            return "{\"k\":\"b\",\"v\":" + (value ? "true" : "false") + "}";
+        }
+
+        private static string Error(string literal)
+        {
+            return "{\"k\":\"e\",\"v\":" + Quote(literal) + "}";
         }
 
         private static string Quote(string value)
