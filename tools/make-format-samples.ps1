@@ -747,10 +747,13 @@ New-ZipFromText -Path (Join-Path $dirOther '55-电子书.epub') -MimeType 'appli
     'OEBPS/chapter1.xhtml'   = '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>第一章</title></head><body><h1>第一章</h1><p>这是电子书的第一段，用来检查 EPUB 预览是否正常分页与排版。</p><p>Second paragraph in English.</p></body></html>'
 }
 
-# Torrent（bencode）
-$torrent = 'd8:announce35:http://tracker.example.com/announce' +
-    '4:infod6:lengthi1799e4:name17:sample-torrent.bin' +
-    '12:piece lengthi16384e6:pieces20:' + ('a' * 20) + 'ee'
+# Torrent（bencode）—— 每个字节串都按真实长度写出，长度写错会让解析器读串位、预览直接 NRE
+$announce = 'http://tracker.example.com/announce'
+$torrentName = 'sample-torrent.bin'
+$pieceHash = 'a' * 20
+$torrent = 'd8:announce' + $announce.Length + ':' + $announce +
+    '4:infod6:lengthi1799e4:name' + $torrentName.Length + ':' + $torrentName +
+    '12:piece lengthi16384e6:pieces' + $pieceHash.Length + ':' + $pieceHash + 'ee'
 Write-Utf8 (Join-Path $dirOther '56-种子.torrent') $torrent
 
 # XMind（Zen 格式的最小包；必须带 Thumbnails/thumbnail.png，否则缩略图预览一片黑）
