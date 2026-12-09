@@ -1,0 +1,59 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net462</TargetFramework>
+    <AssemblyName>QuickLook.Plugin.OfficeBake</AssemblyName>
+    <RootNamespace>QuickLook.Plugin.OfficeBake</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <AssemblyVersion>2.0.0.0</AssemblyVersion>
+    <FileVersion>2.0.0.0</FileVersion>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <OutputPath>bin\Release\</OutputPath>
+    <!-- Where QuickLook is installed; override with -p:QuickLookDir=... -->
+    <QuickLookDir Condition="'$(QuickLookDir)' == ''">D:\Program Files (x86)\QuickLook</QuickLookDir>
+    <!-- The stock plugin whose renderer we delegate to; supplies Syncfusion + QuickLook.Common -->
+    <OfficeViewerDir Condition="'$(OfficeViewerDir)' == ''">$(APPDATA)\pooi.moe\QuickLook\QuickLook.Plugin\QuickLook.Plugin.OfficeViewer</OfficeViewerDir>
+    <!-- Native helper produced by a release cargo build -->
+    <QlbakeExe Condition="'$(QlbakeExe)' == ''">$(MSBuildThisFileDirectory)..\..\target\release\qlbake.exe</QlbakeExe>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="QuickLook.Common">
+      <HintPath>$(QuickLookDir)\QuickLook.Common.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="Syncfusion.XlsIO.Base">
+      <HintPath>$(OfficeViewerDir)\Syncfusion.XlsIO.Base.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="Syncfusion.Compression.Base">
+      <HintPath>$(OfficeViewerDir)\Syncfusion.Compression.Base.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="Syncfusion.Licensing">
+      <HintPath>$(OfficeViewerDir)\Syncfusion.Licensing.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="QuickLook.Plugin.Metadata.config">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <Target Name="WarnMissingHelper" AfterTargets="Build" Condition="!Exists('$(QlbakeExe)')">
+    <Warning Text="qlbake.exe not found at $(QlbakeExe). Run `cargo build --release` or pass -p:QlbakeExe=&lt;path&gt;." />
+  </Target>
+
+  <Target Name="CopyHelper" AfterTargets="Build" Condition="Exists('$(QlbakeExe)')">
+    <Copy SourceFiles="$(QlbakeExe)" DestinationFolder="$(OutputPath)" />
+  </Target>
+
+</Project>

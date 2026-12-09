@@ -1,0 +1,98 @@
+//! Command line front-end used by the QuickLook plugin (and by hand).
+//!
+//! Exit codes are part of the contract with the plugin:
+//!   0  the destination package was written
+//!   1  nothing to do, no destination written
+//!   2  the input could not be processed
+
+mod formula;
+mod pkg;
+mod rotation;
+mod xml;
+
+use std::path::Path;
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+qlbake - Office preview fixes for QuickLook
+
+usage:
+  qlbake has-rotation <file.docx>              exit 0 when a 90/180/270 rotation exists
+  qlbake rotation     <src.docx> <dst.docx>    bake picture rotation into pixels
+  qlbake scan         <file.xlsx>              print the formula cells without cached values
+  qlbake formula      <src.xlsx> <dst.xlsx> <values.json>
+  qlbake version
+";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = args.first().map(String::as_str).unwrap_or("");
+
+    let result = match command {
+        "has-rotation" if args.len() == 2 => return has_rotation(Path::new(&args[1])),
+        "rotation" if args.len() == 3 => rotation(Path::new(&args[1]), Path::new(&args[2])),
+        "scan" if args.len() == 2 => scan(Path::new(&args[1])),
+        "formula" if args.len() == 4 => {
+            formula(Path::new(&args[1]), Path::new(&args[2]), Path::new(&args[3]))
+        }
+        "version" => {
+            println!("qlbake {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        _ => {
+            eprint!("{}", USAGE);
+            return ExitCode::from(2);
+        }
+    };
+
+    match result {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("qlbake: {:#}", error);
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn has_rotation(path: &Path) -> ExitCode {
+    if rotation::has_quarter_turn(path) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
+fn rotation(src: &Path, dst: &Path) -> anyhow::Result<ExitCode> {
+    if !rotation::has_quarter_turn(src) {
+        return Ok(ExitCode::from(1));
+    }
+
+    let baked = rotation::bake(src, dst)?;
+    if baked == 0 {
+        let _ = std::fs::remove_file(dst);
+        return Ok(ExitCode::from(1));
+    }
+
+    eprintln!("qlbake: baked {} picture(s)", baked);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn scan(path: &Path) -> anyhow::Result<ExitCode> {
+    let result = formula::scan(path)?;
+    println!("{}", serde_json::to_string(&result)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn formula(src: &Path, dst: &Path, values_path: &Path) -> anyhow::Result<ExitCode> {
+    let text = std::fs::read_to_string(values_path)?;
+    let values: formula::ValueMap = serde_json::from_str(&text)?;
+
+    let filled = formula::bake(src, dst, &values)?;
+    if filled == 0 {
+        let _ = std::fs::remove_file(dst);
+        return Ok(ExitCode::from(1));
+    }
+
+    eprintln!("qlbake: filled {} formula cell(s)", filled);
+    Ok(ExitCode::SUCCESS)
+}
