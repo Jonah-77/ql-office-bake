@@ -1,23 +1,21 @@
 # ql-office-bake
 
-Two QuickLook preview bugs, fixed by rewriting the document before the renderer
-sees it — plus a third one found while sweeping every format QuickLook supports.
+Every QuickLook preview fix I maintain, in one place: the Office patches that
+rewrite a document before the renderer sees it, and the viewers that replace
+third-party plugins which no longer work on QuickLook 4.x.
 
-- **Word**: pictures rotated 90/180/270 degrees, or flipped, in Word are
-  previewed lying flat / unmirrored. The transform lives in `<a:xfrm rot="…"
-  flipH="1">`, and Syncfusion `SfRichTextBoxAdv` — the control behind
-  QuickLook's OfficeViewer — ignores it.
-- **Excel**: formula cells show `0` when the workbook has no cached results.
-  `OpenExcel()` in the OfficeViewer plugin calls `SuspendFormulaCalculation()`,
-  so a cell whose `<v>` is empty has nothing to display.
-- **PowerPoint**: every Chinese character disappears from the preview. Slides are
-  converted to PDF by Syncfusion `PresentationToPdfConverter`, which only reads
-  `<a:ea typeface="…">` and never falls back to the per-script fonts the stock
-  Office theme declares instead.
+The plugin assembly and its `qlbake.exe` keep the name `OfficeBake` so existing
+installs upgrade in place; the scope is wider than the name.
 
-All three are upstream limitations rather than QuickLook bugs (see QL-Win/QuickLook
-#2077 and #2078, both closed as `upstream`), which is why the fix ships as a
-higher-priority third-party plugin instead of a patch to core.
+| Format | Stock preview on QuickLook 4.5 | Here |
+| --- | --- | --- |
+| `.docx` pictures with `rot` / `flipH` / `flipV` | lying flat, not mirrored | rotation and flips baked into pixels |
+| `.xlsx` formulas without cached `<v>` | `0` | values computed, written back |
+| `.pptx` Chinese text | characters silently dropped | theme gets an `<a:ea>` face |
+| `.torrent` | `NullReferenceException`, generic card | own viewer: name, size, trackers, files |
+| `.stl` / `.obj` | camera parked against the surface | own viewer: fitted orthographic camera |
+| `.epub` | white page with a red cross | own viewer: chapters + text + images |
+| `.tar` / `.tar.gz` / `.tgz` | raw bytes, or entry count that counts PAX headers | own listing with honest totals |
 
 ## How it works
 
@@ -27,20 +25,30 @@ only loads .NET Framework assemblies (`net462`, `IViewer`).
 ```
 QuickLook
   └─ QuickLook.Plugin.OfficeBake.dll        thin shim, Priority 10
-       ├─ qlbake.exe rotation  src.docx dst.docx       Rust: bake pixels
-       ├─ qlbake.exe scan      book.xlsx               Rust: find empty <v>
-       ├─ Syncfusion XlsIO                             compute the missing values
-       ├─ qlbake.exe formula   src.xlsx dst.xlsx v.json Rust: write them back
-       ├─ qlbake.exe needs-ea-font deck.pptx            Rust: is the CJK slot empty?
-       └─ qlbake.exe pptx      src.pptx dst.pptx        Rust: fill the theme's <a:ea>
-            ↓
-       QuickLook.Plugin.OfficeViewer (reflected) renders the temporary copy
+       ├─ Office: bake → hand off
+       │    ├─ qlbake.exe rotation  src.docx dst.docx       Rust: bake pixels
+       │    ├─ qlbake.exe scan      book.xlsx               Rust: find empty <v>
+       │    ├─ Syncfusion XlsIO                             compute the missing values
+       │    ├─ qlbake.exe formula   src.xlsx dst.xlsx v.json Rust: write them back
+       │    ├─ qlbake.exe needs-ea-font deck.pptx            Rust: is the CJK slot empty?
+       │    ├─ qlbake.exe pptx      src.pptx dst.pptx        Rust: fill the theme's <a:ea>
+       │    └─ QuickLook.Plugin.OfficeViewer (reflected) renders the temporary copy
+       └─ Takeover: draw it ourselves
+            ├─ qlbake.exe torrent  file.torrent           Rust: bencode → JSON
+            ├─ qlbake.exe tar      file.tar               Rust: 512-byte headers → JSON
+            ├─ TorrentView / TarView                      WPF: three-line header + list
+            ├─ MeshView                                   WPF: STL / OBJ in Viewport3D
+            └─ EpubView                                   WPF: zip → OPF → FlowDocument
 ```
 
-The shim answers `CanHandle`, bakes a temporary copy, and passes it to the stock
-OfficeViewer through reflection. The original file is never touched; the
-temporary copy is deleted on `Cleanup` and pruned on the next start if a preview
-crashes mid-flight.
+For the Office formats the shim answers `CanHandle`, bakes a temporary copy, and
+passes it to the stock OfficeViewer through reflection. The original file is
+never touched; the temporary copy is deleted on `Cleanup` and pruned on the next
+start if a preview crashes mid-flight.
+
+For the takeover formats nothing is shelled out to another plugin: the shim puts
+its own `FrameworkElement` into `ContextObject.ViewerContent`. No Syncfusion, no
+WebView, no reflection.
 
 ### Word: rotation and flips are baked into the pixels
 
@@ -94,6 +102,50 @@ suite pins down:
 - a self-closing blank cell (`<c r="B15" s="15" t="n" />`) must not be read as an
   opening tag, or it swallows the formula cell that follows it.
 
+### Torrent: the old plugin cannot load on 4.x
+
+`QuickLook.Plugin.TorrentViewer` v1.0.4 ships its own `QuickLook.Common.dll`
+(0.0.0.0, 53 KB) next to a 4.5 host that expects 4.5.0.0 (100 KB). Every
+`.torrent` — including a hand-checked, fully valid one — dies with
+`NullReferenceException` inside `Plugin.View`, one stack frame deep, before any
+bencode is read. So the sample was never the problem, and the fix is not in the
+sample.
+
+Ours parses the file itself: `src/bencode.rs` is a strict bencode reader (depth
+limit 64, errors carry the byte offset, length prefixes are bytes not characters)
+and `src/torrent.rs` turns it into name, trackers, comment, creator, creation
+date, piece length, piece count, total size and a file list (single-file torrents
+use `info.length`, multi-file ones join `info.files[].path` with `/`).
+
+### Tar: PAX headers are not entries
+
+GNU and POSIX tar put extended headers (`x`, `g`), long names (`L`, `K`) and
+global metadata in front of the real entries. `tar -tvf` hides them; a naive
+reader counts them, and a 3-file archive reports 9. `src/tar.rs` walks 512-byte
+headers by hand — octal and base-256 size fields, ustar `prefix`, checksum
+verification, PAX `path=` overriding the plain header — skips those records and
+reports how many it skipped, so the summary line reads
+`2 个文件夹 · 3 个文件 · 51.4 KB · 已忽略 3 条 PAX/GNU 元数据记录`.
+
+`.tar.gz` and `.tgz` are unpacked to `%TEMP%\QuickLook\OfficeBake\*.tar` with
+`GZipStream` first, then handed to the same reader; anything over 512 MB is
+refused rather than expanded.
+
+### STL / OBJ: the camera was the bug
+
+The stock viewer uses a `PerspectiveCamera` with a near plane close enough that
+the model fills and clips past the frame. `MeshView` reads binary and ASCII STL,
+OBJ (negative indices, polygon fans), caps at 200k triangles by sampling, and
+fits an `OrthographicCamera` to the bounding sphere both on load and on
+`SizeChanged`, with the wheel changing zoom and a double click resetting it.
+
+### EPUB: container → OPF → spine
+
+`System.IO.Compression` plus `XDocument`: `META-INF/container.xml` gives the OPF,
+the OPF gives manifest and spine, chapters are listed on the left and rendered
+into a `FlowDocument` on the right (headings, paragraphs, lists, tables, images
+read straight out of the zip, internal links jumping within the document).
+
 ## Build
 
 Needs Rust (2021+) and the .NET SDK with .NET Framework 4.6.2 reference
@@ -127,16 +179,22 @@ qlbake scan         <file.xlsx>                  JSON: sheets and cells without 
 qlbake formula      <src.xlsx> <dst.xlsx> <values.json>
 qlbake needs-ea-font <file.pptx>                 exit 0 when a theme has an empty CJK slot
 qlbake pptx         <src.pptx> <dst.pptx>        fill the theme's East Asian font
+qlbake torrent      <file.torrent>               JSON: name, trackers, file list, totals
+qlbake tar          <file.tar>                   JSON: entry list, file/folder counts, skipped records
 qlbake version
 ```
 
-Exit codes: `0` destination written, `1` nothing to do, `2` unreadable input.
+Exit codes: `0` destination written (or listing printed), `1` nothing to do,
+`2` unreadable input.
 
 ## Tests
 
 `cargo test` covers the XML round-trip (namespace prefixes, entity references,
 self-closing forms), stale-cell detection, the patch path (numbers, strings,
-error literals) and target/media resolution.
+error literals), target/media resolution, bencode (length prefixes counted in
+bytes, depth limit, truncation), torrent totals for both single- and multi-file
+layouts, and tar (PAX skip and count, `path=` override, ustar prefix, base-256
+sizes, checksum failures).
 
 The rotation output was compared against the previous GDI+ implementation on
 90/180/270 fixtures: same dimensions, and identical pixels after
@@ -176,10 +234,10 @@ the plugin claims to work.
 
 ## Cross-format sweep
 
-`tools/make-format-samples.ps1` builds 51 samples across every format QuickLook
-has a plugin for — images, documents, code and text, archives, audio/video,
-fonts, ebooks, 3D models, PE files — and `tools/preview-probe` drives the real
-plugins headlessly to see what each one actually draws:
+`tools/make-format-samples.ps1` builds samples across every format QuickLook has
+a plugin for — images, documents, code and text, archives, audio/video, fonts,
+ebooks, 3D models, PE files — and `tools/preview-probe` drives the real plugins
+headlessly to see what each one actually draws:
 
 ```
 pwsh -File tools\make-format-samples.ps1
@@ -193,20 +251,34 @@ exception. Formats whose renderer needs the compositor (video, WebView, 3D
 surfaces, PDF) come back black or with an exception, which is a limit of the
 probe, not a verdict on the plugin — those still have to be eyeballed.
 
+The seven formats in the table above were also confirmed on a real install by
+pressing space on each file and reading the window, which is the only check that
+covers the takeover viewers end to end.
+
 ## Limitations
 
-- Only exact quarter turns are baked. Arbitrary angles and cropped (`srcRect`)
-  pictures are left untouched — the renderer still decides those.
-- Pictures inside groups (`grpSp`, `wgp`) are skipped: they need group-space math.
-- `.doc`, `.rtf` and legacy formats are not handled.
-- The PowerPoint path only fills the theme's `<a:ea>` slot; a run that sets its
+- Word: only exact quarter turns are baked. Arbitrary angles and cropped
+  (`srcRect`) pictures are left untouched — the renderer still decides those.
+  Pictures inside groups (`grpSp`, `wgp`) are skipped: they need group-space math.
+  `.doc`, `.rtf` and legacy formats are not handled.
+- PowerPoint: the patch only fills the theme's `<a:ea>` slot; a run that sets its
   own empty `<a:ea>` (rare, but Word-made decks can) is left as is. Slides whose
   Chinese text does render are passed through untouched.
-- The formula path still needs Syncfusion XlsIO to evaluate; the Rust side never
-  guesses a result. If XlsIO cannot compute a cell, it stays empty and keeps
+- Excel: the formula path still needs Syncfusion XlsIO to evaluate; the Rust side
+  never guesses a result. If XlsIO cannot compute a cell, it stays empty and keeps
   rendering as it did before.
+- Torrent: the file list is flat — no per-file progress, no piece map, no
+  tracker scrape. Nothing is downloaded, so speeds and peers are not shown.
+- Tar: no decompression except gzip; `.tar.bz2`, `.tar.xz`, `.tar.zst` fall back
+  to the stock byte preview. Entries are listed, not extractable, and the list is
+  read from the headers only, so a corrupt member's contents are never touched.
+- STL/OBJ: normals are computed from geometry; OBJ materials (`.mtl`) and
+  textures are ignored, so everything renders in one flat colour. Above 200k
+  triangles the mesh is sampled rather than fully drawn.
+- EPUB: no DRM, no `.mobi`/`.azw`, no CSS beyond what the reader maps by hand
+  (font size, margins and colours from the stylesheet are not applied). Very
+  large chapters render eagerly, not lazily.
 
 ## Licence
 
 MIT.
-

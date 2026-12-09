@@ -102,6 +102,29 @@ namespace QuickLook.Plugin.OfficeBake
             return Run(arguments, out _) == 0 && File.Exists(destination);
         }
 
+        /// <summary>
+        /// Runs a command whose whole purpose is the JSON it prints (torrent,
+        /// tar). Throws with the helper's message when the exit code is non-zero.
+        /// </summary>
+        public static string Capture(string arguments)
+        {
+            string stdout;
+            var exitCode = Run(arguments, out stdout);
+            if (exitCode != 0)
+            {
+                throw new InvalidOperationException(string.IsNullOrEmpty(stdout)
+                    ? "helper exited with " + exitCode
+                    : stdout);
+            }
+
+            return stdout;
+        }
+
+        public static string QuotePath(string path)
+        {
+            return Quote(path);
+        }
+
         private static int Run(string arguments, out string standardOutput)
         {
             standardOutput = string.Empty;

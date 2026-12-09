@@ -5,8 +5,8 @@
     <AssemblyName>QuickLook.Plugin.OfficeBake</AssemblyName>
     <RootNamespace>QuickLook.Plugin.OfficeBake</RootNamespace>
     <LangVersion>latest</LangVersion>
-    <AssemblyVersion>2.0.0.0</AssemblyVersion>
-    <FileVersion>2.0.0.0</FileVersion>
+    <AssemblyVersion>2.1.0.0</AssemblyVersion>
+    <FileVersion>2.1.0.0</FileVersion>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <OutputPath>bin\Release\</OutputPath>
     <!-- Where QuickLook is installed; override with -p:QuickLookDir=... -->
@@ -28,6 +28,13 @@
     </Reference>
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="System.Runtime.Serialization" />
+    <Reference Include="System.Xml.Linq" />
+    <!-- the viewers this plugin draws itself (lists, 3D scene, e-book pages) -->
+    <Reference Include="WindowsBase" />
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
+    <Reference Include="System.Xaml" />
     <Reference Include="Syncfusion.XlsIO.Base">
       <HintPath>$(OfficeViewerDir)\Syncfusion.XlsIO.Base.dll</HintPath>
       <Private>False</Private>

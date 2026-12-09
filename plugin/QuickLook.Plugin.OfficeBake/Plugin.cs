@@ -22,6 +22,13 @@ namespace QuickLook.Plugin.OfficeBake
         private static readonly string[] SpreadsheetFormats = { ".xlsx", ".xlsm" };
         private static readonly string[] SlideFormats = { ".pptx", ".pptm" };
 
+        // Formats whose stock viewer is broken enough that this plugin draws its
+        // own list/scene instead of delegating (see TorrentView, TarView,
+        // MeshView and EpubView).
+        private static readonly string[] TorrentFormats = { ".torrent" };
+        private static readonly string[] MeshFormats = { ".stl", ".obj" };
+        private static readonly string[] BookFormats = { ".epub" };
+
         private static Type _innerType;
         private static bool _innerTypeSearched;
         private static bool _resolverHooked;
@@ -55,6 +62,11 @@ namespace QuickLook.Plugin.OfficeBake
             if (extension == null) return false;
 
             var normalized = extension.ToLowerInvariant();
+
+            // formats this plugin renders itself need neither OfficeViewer nor
+            // the Rust helper's baking commands
+            if (TakeoverKind(path, normalized) != Takeover.None) return true;
+
             if (EnsureInner() == null) return false;
             if (!BakeRunner.IsAvailable()) return false;
 
@@ -72,6 +84,13 @@ namespace QuickLook.Plugin.OfficeBake
 
         public void Prepare(string path, ContextObject context)
         {
+            if (TakeoverKind(path, Path.GetExtension(path)?.ToLowerInvariant()) != Takeover.None)
+            {
+                context.Title = Path.GetFileName(path);
+                context.IsBusy = true;
+                return;
+            }
+
             var inner = EnsureInner();
             if (inner == null) Bypass(path, context);
             else _innerPrepare?.Invoke(inner, new object[] { path, context });
@@ -79,6 +98,13 @@ namespace QuickLook.Plugin.OfficeBake
 
         public void View(string path, ContextObject context)
         {
+            var kind = TakeoverKind(path, Path.GetExtension(path)?.ToLowerInvariant());
+            if (kind != Takeover.None)
+            {
+                ViewTakeover(path, context, kind);
+                return;
+            }
+
             var inner = EnsureInner();
             if (inner == null)
             {
@@ -113,6 +139,73 @@ namespace QuickLook.Plugin.OfficeBake
             }
 
             context.Title = Path.GetFileName(path);
+        }
+
+        private enum Takeover
+        {
+            None,
+            Torrent,
+            Archive,
+            Mesh,
+            Book,
+        }
+
+        private static Takeover TakeoverKind(string path, string extension)
+        {
+            if (string.IsNullOrEmpty(extension)) return Takeover.None;
+
+            if (TorrentFormats.Contains(extension)) return Takeover.Torrent;
+            if (MeshFormats.Contains(extension)) return Takeover.Mesh;
+            if (BookFormats.Contains(extension)) return Takeover.Book;
+
+            // gzip alone is a text preview in QuickLook; only .tar.gz / .tgz are
+            // archive listings
+            if (extension == ".tar") return Takeover.Archive;
+            if (extension == ".gz" || extension == ".tgz")
+            {
+                var name = Path.GetFileName(path).ToLowerInvariant();
+                if (name.EndsWith(".tar.gz") || name.EndsWith(".tgz")) return Takeover.Archive;
+            }
+
+            return Takeover.None;
+        }
+
+        private void ViewTakeover(string path, ContextObject context, Takeover kind)
+        {
+            System.Windows.FrameworkElement element;
+            try
+            {
+                switch (kind)
+                {
+                    case Takeover.Torrent:
+                        element = TorrentView.Create(path, context);
+                        break;
+                    case Takeover.Archive:
+                        element = TarView.Create(path, context);
+                        break;
+                    case Takeover.Mesh:
+                        element = MeshView.Create(path, context);
+                        break;
+                    case Takeover.Book:
+                        element = EpubView.Create(path, context);
+                        break;
+                    default:
+                        element = null;
+                        break;
+                }
+            }
+            catch (Exception e)
+            {
+                Log("View: takeover viewer failed - " + e);
+                element = ViewKit.Message("这个文件暂时无法预览。", ViewKit.IsDark(context));
+            }
+
+            context.ViewerContent = element;
+            context.Title = Path.GetFileName(path);
+            context.PreferredSize = new System.Windows.Size(900, 640);
+            context.CanResize = true;
+            context.IsBusy = false;
+            Log("View: takeover " + kind + " " + Path.GetFileName(path));
         }
 
         public void Cleanup()

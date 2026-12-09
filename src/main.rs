@@ -5,17 +5,20 @@
 //!   1  nothing to do, no destination written
 //!   2  the input could not be processed
 
+mod bencode;
 mod formula;
 mod pkg;
 mod pptx;
 mod rotation;
+mod tar;
+mod torrent;
 mod xml;
 
 use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-qlbake - Office preview fixes for QuickLook
+qlbake - preview fixes for QuickLook
 
 usage:
   qlbake has-rotation <file.docx>              exit 0 when a 90/180/270 rotation exists
@@ -24,6 +27,8 @@ usage:
   qlbake formula      <src.xlsx> <dst.xlsx> <values.json>
   qlbake needs-ea-font <file.pptx>             exit 0 when the theme has an empty East Asian slot
   qlbake pptx         <src.pptx> <dst.pptx>    fill the theme's East Asian font
+  qlbake torrent      <file.torrent>           print name, trackers and file list as JSON
+  qlbake tar          <file.tar>               print the entry list and honest totals as JSON
   qlbake version
 ";
 
@@ -40,6 +45,8 @@ fn main() -> ExitCode {
         }
         "needs-ea-font" if args.len() == 2 => return needs_ea_font(Path::new(&args[1])),
         "pptx" if args.len() == 3 => slides(Path::new(&args[1]), Path::new(&args[2])),
+        "torrent" if args.len() == 2 => torrent(Path::new(&args[1])),
+        "tar" if args.len() == 2 => tar_listing(Path::new(&args[1])),
         "version" => {
             println!("qlbake {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
@@ -57,6 +64,18 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn torrent(path: &Path) -> anyhow::Result<ExitCode> {
+    let bytes = std::fs::read(path)?;
+    println!("{}", serde_json::to_string(&torrent::describe(&bytes)?)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn tar_listing(path: &Path) -> anyhow::Result<ExitCode> {
+    let bytes = std::fs::read(path)?;
+    println!("{}", serde_json::to_string(&tar::describe(&bytes)?)?);
+    Ok(ExitCode::SUCCESS)
 }
 
 fn has_rotation(path: &Path) -> ExitCode {
