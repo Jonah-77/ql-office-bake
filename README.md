@@ -150,6 +150,23 @@ the OPF gives manifest and spine, chapters are listed on the left and rendered
 into a `FlowDocument` on the right (headings, paragraphs, lists, tables, images
 read straight out of the zip, internal links jumping within the document).
 
+## Install
+
+Grab `ql-office-bake-v2.0.0.zip` from [Releases](https://github.com/Jonah-77/ql-office-bake/releases),
+copy the `QuickLook.Plugin.OfficeBake` folder into
+
+```
+%APPDATA%\pooi.moe\QuickLook\QuickLook.Plugin\
+```
+
+and restart QuickLook (exit it from the tray, start it again). The folder holds
+three files — `QuickLook.Plugin.OfficeBake.dll`, `QuickLook.Plugin.Metadata.config`
+and `qlbake.exe` — and they must stay together: the DLL shells out to `qlbake.exe`
+next to itself.
+
+To remove it, delete that folder. Nothing is written to the registry and the
+stock `OfficeViewer` is left untouched, so previews fall straight back to it.
+
 ## Build
 
 Needs Rust (2021+) and the .NET SDK with .NET Framework 4.6.2 reference
