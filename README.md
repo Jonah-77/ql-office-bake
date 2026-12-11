@@ -187,7 +187,7 @@ helper's own message.
 
 ## Install
 
-Grab `ql-office-bake-v2.0.0.zip` from [Releases](https://github.com/Jonah-77/ql-office-bake/releases),
+Grab `ql-office-bake-v2.2.0.zip` from [Releases](https://github.com/Jonah-77/ql-office-bake/releases),
 copy the `QuickLook.Plugin.OfficeBake` folder into
 
 ```
@@ -197,7 +197,9 @@ copy the `QuickLook.Plugin.OfficeBake` folder into
 and restart QuickLook (exit it from the tray, start it again). The folder holds
 three files — `QuickLook.Plugin.OfficeBake.dll`, `QuickLook.Plugin.Metadata.config`
 and `qlbake.exe` — and they must stay together: the DLL shells out to `qlbake.exe`
-next to itself.
+next to itself. The package also carries `install.ps1` and `uninstall.ps1` for
+when copying by hand is not what you want; both work from the extracted folder
+and leave the stock plugins alone.
 
 To remove it, delete that folder. Nothing is written to the registry and the
 stock `OfficeViewer` is left untouched, so previews fall straight back to it.
