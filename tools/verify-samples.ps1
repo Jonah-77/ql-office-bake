@@ -9,12 +9,22 @@
 
 param(
     [string]$Dir = (Join-Path ([Environment]::GetFolderPath('Desktop')) 'QuickLook预览测试'),
-    [string]$Exe = 'F:\RustTargets\release\qlbake.exe',
+    [string]$Exe = '',
     [string]$Work = (Join-Path $env:TEMP 'qlbake-verify')
 )
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+# Default to the release build next to this checkout; cargo puts it elsewhere
+# when CARGO_TARGET_DIR is set, so ask cargo where its target directory is.
+if (-not $Exe) {
+    $Exe = Join-Path (Split-Path -Parent $PSScriptRoot) 'target\release\qlbake.exe'
+    if (-not (Test-Path -LiteralPath $Exe)) {
+        $metadata = & cargo metadata --format-version 1 --no-deps 2>$null | ConvertFrom-Json
+        if ($metadata) { $Exe = Join-Path $metadata.target_directory 'release\qlbake.exe' }
+    }
+}
 
 if (-not (Test-Path -LiteralPath $Exe)) { throw "找不到 qlbake.exe：$Exe" }
 if (-not (Test-Path -LiteralPath $Dir)) { throw "找不到样本目录：$Dir" }

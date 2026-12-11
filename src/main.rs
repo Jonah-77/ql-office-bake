@@ -13,6 +13,7 @@ mod rotation;
 mod tar;
 mod torrent;
 mod xml;
+mod xmind;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -29,6 +30,7 @@ usage:
   qlbake pptx         <src.pptx> <dst.pptx>    fill the theme's East Asian font
   qlbake torrent      <file.torrent>           print name, trackers and file list as JSON
   qlbake tar          <file.tar>               print the entry list and honest totals as JSON
+  qlbake xmind        <file.xmind> <dst.png>   write the embedded preview picture
   qlbake version
 ";
 
@@ -47,6 +49,7 @@ fn main() -> ExitCode {
         "pptx" if args.len() == 3 => slides(Path::new(&args[1]), Path::new(&args[2])),
         "torrent" if args.len() == 2 => torrent(Path::new(&args[1])),
         "tar" if args.len() == 2 => tar_listing(Path::new(&args[1])),
+        "xmind" if args.len() == 3 => xmind(Path::new(&args[1]), Path::new(&args[2])),
         "version" => {
             println!("qlbake {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
@@ -76,6 +79,35 @@ fn tar_listing(path: &Path) -> anyhow::Result<ExitCode> {
     let bytes = std::fs::read(path)?;
     println!("{}", serde_json::to_string(&tar::describe(&bytes)?)?);
     Ok(ExitCode::SUCCESS)
+}
+
+fn xmind(source: &Path, destination: &Path) -> anyhow::Result<ExitCode> {
+    use serde_json::json;
+
+    match xmind::extract(source, destination)? {
+        Some(thumbnail) => {
+            println!(
+                "{}",
+                serde_json::to_string(&json!({
+                    "ok": true,
+                    "width": thumbnail.width,
+                    "height": thumbnail.height,
+                    "path": destination.display().to_string(),
+                }))?
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        None => {
+            // A package without a preview image is not an error, and the empty
+            // destination must not be left behind for the next preview to read.
+            let _ = std::fs::remove_file(destination);
+            println!(
+                "{}",
+                serde_json::to_string(&json!({ "ok": false, "reason": "no-thumbnail" }))?
+            );
+            Ok(ExitCode::from(1))
+        }
+    }
 }
 
 fn has_rotation(path: &Path) -> ExitCode {

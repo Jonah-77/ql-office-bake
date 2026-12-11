@@ -7,12 +7,19 @@
 
 param(
     [string]$OutDir = (Join-Path ([Environment]::GetFolderPath('Desktop')) 'QuickLook预览测试\各格式样本'),
-    [string]$Ffmpeg = 'F:\FaceFusion\tools\ffmpeg\ffmpeg.exe',
+    [string]$Ffmpeg = 'ffmpeg',
     [string]$Python = 'py'
 )
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
+
+# ffmpeg comes from PATH unless a full path is passed in; an empty one just
+# means the audio/video samples stay empty, they are not required for the rest.
+if ($Ffmpeg -notmatch '[\\/]') {
+    $command = Get-Command $Ffmpeg -ErrorAction SilentlyContinue
+    $Ffmpeg = if ($command) { $command.Source } else { '' }
+}
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -350,7 +357,7 @@ for ($i = 1; $i -le 3; $i++) {
     finally { $frame.Dispose() }
 }
 
-if (Test-Path -LiteralPath $Ffmpeg) {
+if ($Ffmpeg -and (Test-Path -LiteralPath $Ffmpeg)) {
     & $Ffmpeg -y -loglevel error -framerate 1 -i (Join-Path $frames 'frame%d.png') -loop 0 (Join-Path $dirImages '09-动画.gif')
     & $Ffmpeg -y -loglevel error -i (Join-Path $dirImages '01-标准测试图.png') -c:v libwebp -quality 80 (Join-Path $dirImages '10-WebP.webp')
 }
@@ -610,7 +617,7 @@ $truncated = New-Object byte[] ([int]($zipBytes.Length * 0.6))
 [IO.File]::WriteAllBytes((Join-Path $dirArchives '34-损坏的压缩包.zip'), $truncated)
 
 # ---- 音视频
-if (Test-Path -LiteralPath $Ffmpeg) {
+if ($Ffmpeg -and (Test-Path -LiteralPath $Ffmpeg)) {
     & $Ffmpeg -y -loglevel error -f lavfi -i "testsrc2=size=1280x720:rate=25:duration=6" -f lavfi -i "sine=frequency=440:duration=6" -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest (Join-Path $dirMedia '41-横屏视频.mp4')
     & $Ffmpeg -y -loglevel error -f lavfi -i "testsrc2=size=720x1280:rate=25:duration=4" -f lavfi -i "sine=frequency=330:duration=4" -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest (Join-Path $dirMedia '42-竖屏视频.mp4')
     & $Ffmpeg -y -loglevel error -f lavfi -i "testsrc2=size=1280x720:rate=25:duration=4" -f lavfi -i "sine=frequency=550:duration=4" -c:v libvpx-vp9 -b:v 1M -c:a libopus -shortest (Join-Path $dirMedia '43-网页视频.webm')
@@ -806,7 +813,11 @@ New-ZipFromText -Path (Join-Path $dirOther '58-安卓包.apk') -Entries @{
 }
 
 # 可执行文件 / 库（用我们自己的产物，不涉及系统文件）
-$exe = 'F:\RustTargets\release\qlbake.exe'
+$exe = Join-Path (Split-Path -Parent $PSScriptRoot) 'target\release\qlbake.exe'
+if (-not (Test-Path -LiteralPath $exe)) {
+    $metadata = & cargo metadata --format-version 1 --no-deps 2>$null | ConvertFrom-Json
+    if ($metadata) { $exe = Join-Path $metadata.target_directory 'release\qlbake.exe' }
+}
 if (Test-Path -LiteralPath $exe) {
     Copy-Item $exe (Join-Path $dirOther '59-可执行文件.exe') -Force
 }

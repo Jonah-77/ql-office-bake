@@ -120,6 +120,16 @@ namespace QuickLook.Plugin.OfficeBake
             return stdout;
         }
 
+        /// <summary>
+        /// Runs a command that reports its own outcome through the exit code and a
+        /// line of JSON (xmind). Here exit code 1 means "there is nothing to show",
+        /// which the caller decides about, so it is not turned into an exception.
+        /// </summary>
+        public static int TryRun(string arguments, out string standardOutput)
+        {
+            return Run(arguments, out standardOutput);
+        }
+
         public static string QuotePath(string path)
         {
             return Quote(path);

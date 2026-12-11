@@ -15,6 +15,7 @@ installs upgrade in place; the scope is wider than the name.
 | `.torrent` | `NullReferenceException`, generic card | own viewer: name, size, trackers, files |
 | `.stl` / `.obj` | camera parked against the surface | own viewer: fitted orthographic camera |
 | `.epub` | white page with a red cross | own viewer: chapters + text + images |
+| `.xmind` | generic binary card | own viewer: the preview picture inside the package |
 | `.tar` / `.tar.gz` / `.tgz` | raw bytes, or entry count that counts PAX headers | own listing with honest totals |
 
 ## How it works
@@ -36,9 +37,11 @@ QuickLook
        └─ Takeover: draw it ourselves
             ├─ qlbake.exe torrent  file.torrent           Rust: bencode → JSON
             ├─ qlbake.exe tar      file.tar               Rust: 512-byte headers → JSON
+            ├─ qlbake.exe xmind    file.xmind dst.png     Rust: the embedded preview picture
             ├─ TorrentView / TarView                      WPF: three-line header + list
             ├─ MeshView                                   WPF: STL / OBJ in Viewport3D
-            └─ EpubView                                   WPF: zip → OPF → FlowDocument
+            ├─ EpubView                                   WPF: zip → OPF → FlowDocument
+            └─ XMindView                                  WPF: the picture at its own size
 ```
 
 For the Office formats the shim answers `CanHandle`, bakes a temporary copy, and
@@ -50,9 +53,11 @@ For the takeover formats nothing is shelled out to another plugin: the shim puts
 its own `FrameworkElement` into `ContextObject.ViewerContent`. No Syncfusion, no
 WebView, no reflection. Each kind asks for its own window size — a file list
 780×460 (torrent) or 880×580 (tar), a page-shaped 820×900 for a book, 900×660 for
-a mesh. The size has to be set in `Prepare`, not `View`: QuickLook builds the
-window in between, so a size assigned in `View` arrives too late and every
-takeover preview opens at the 400×200 fallback.
+a mesh, and for a mind map the size of the picture it embeds. The size has to be
+set in `Prepare`, not `View`: QuickLook builds the window in between, so a size
+assigned in `View` arrives too late and every takeover preview opens at the
+400×200 fallback. `.xmind` is the extreme case of that rule — the picture has to
+be extracted before the window exists, so its extraction runs in `Prepare`.
 
 ### Word: rotation and flips are baked into the pixels
 
@@ -150,6 +155,36 @@ the OPF gives manifest and spine, chapters are listed on the left and rendered
 into a `FlowDocument` on the right (headings, paragraphs, lists, tables, images
 read straight out of the zip, internal links jumping within the document).
 
+### XMind: the picture is already inside the package
+
+XMind saves a rendered PNG (occasionally a JPEG) of the map beside the document,
+and a preview should just show that file. The old `XMindThumbnailViewer` (and the
+2022 `XMindViewer`, which did the same thing) opened the zip themselves and threw
+a `NullReferenceException` on packages where the entry they expected was missing —
+it appears five times in one week of my own host log, several of them as
+"unobserved exception on the finalizer thread", which ends the whole QuickLook
+process with no dialog. Under QuickLook 4.x the generic `BinaryViewer` also claims
+`.xmind` first, so often nothing showed at all.
+
+`src/xmind.rs` opens the package once, ranks every entry whose name looks like a
+preview (`Thumbnails/thumbnail.png` first, then any `thumbnail`, then anything
+under `Thumbnails/`, then a bare image at the root), and stops at the first one
+whose header verifies as PNG or JPEG. The dimensions come from that header, not
+from decoding, so a preview costs one process launch and a few milliseconds:
+
+```
+qlbake xmind 草图.xmind %TEMP%\out.png
+{"height":320,"ok":true,"path":"…\\out.png","width":480}
+```
+
+Exit code `1` with `{"ok":false,"reason":"no-thumbnail"}` is a normal answer — a
+map saved without a picture still gets a window that says so, rather than a blank
+preview or an exception. `XMindView` sizes the window to the picture (never
+upscaling it), and a package the helper cannot read at all comes back as the
+helper's own message.
+
+## Install
+
 ## Install
 
 Grab `ql-office-bake-v2.0.0.zip` from [Releases](https://github.com/Jonah-77/ql-office-bake/releases),
@@ -202,6 +237,7 @@ qlbake needs-ea-font <file.pptx>                 exit 0 when a theme has an empt
 qlbake pptx         <src.pptx> <dst.pptx>        fill the theme's East Asian font
 qlbake torrent      <file.torrent>               JSON: name, trackers, file list, totals
 qlbake tar          <file.tar>                   JSON: entry list, file/folder counts, skipped records
+qlbake xmind        <file.xmind> <dst.png>       write the embedded preview picture, JSON with its size
 qlbake version
 ```
 
@@ -215,7 +251,8 @@ self-closing forms), stale-cell detection, the patch path (numbers, strings,
 error literals), target/media resolution, bencode (length prefixes counted in
 bytes, depth limit, truncation), torrent totals for both single- and multi-file
 layouts, and tar (PAX skip and count, `path=` override, ustar prefix, base-256
-sizes, checksum failures).
+sizes, checksum failures), plus the XMind side (candidate ranking, PNG and JPEG
+headers, a package with no picture).
 
 The rotation output was compared against the previous GDI+ implementation on
 90/180/270 fixtures: same dimensions, and identical pixels after
@@ -299,6 +336,11 @@ covers the takeover viewers end to end.
 - EPUB: no DRM, no `.mobi`/`.azw`, no CSS beyond what the reader maps by hand
   (font size, margins and colours from the stylesheet are not applied). Very
   large chapters render eagerly, not lazily.
+- XMind: only the picture the app embedded is shown; the topic tree, notes and
+  attachments are not read, so a map saved without a preview shows a note instead
+  of its content. Old `.xmind` 2.x packages (single XML + a `Thumbnails` folder
+  with `.png` inside) are read the same way — the picture is found, the document
+  is not parsed.
 
 ## Licence
 

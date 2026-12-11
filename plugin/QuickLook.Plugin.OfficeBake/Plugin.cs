@@ -29,6 +29,10 @@ namespace QuickLook.Plugin.OfficeBake
         private static readonly string[] MeshFormats = { ".stl", ".obj" };
         private static readonly string[] BookFormats = { ".epub" };
 
+        // The .xmind preview picture also comes from the helper; the stock viewer
+        // for it is gone and the binary viewer claims the extension otherwise.
+        private static readonly string[] MapFormats = { ".xmind" };
+
         private static Type _innerType;
         private static bool _innerTypeSearched;
         private static bool _resolverHooked;
@@ -39,6 +43,7 @@ namespace QuickLook.Plugin.OfficeBake
         private MethodInfo _innerCleanup;
 
         private string _bakedPath;
+        private XMindView.Thumbnail _thumbnail;
 
         // Runs after the stock OfficeViewer (priority 0) and after any other
         // third-party viewer that claims the same formats.
@@ -64,8 +69,9 @@ namespace QuickLook.Plugin.OfficeBake
             var normalized = extension.ToLowerInvariant();
 
             // formats this plugin renders itself need neither OfficeViewer nor
-            // the Rust helper's baking commands
-            if (TakeoverKind(path, normalized) != Takeover.None) return true;
+            // the helper's baking commands, but every one of them calls qlbake -
+            // without it, leave the file to whatever else is installed
+            if (TakeoverKind(path, normalized) != Takeover.None) return BakeRunner.IsAvailable();
 
             if (EnsureInner() == null) return false;
             if (!BakeRunner.IsAvailable()) return false;
@@ -85,6 +91,22 @@ namespace QuickLook.Plugin.OfficeBake
         public void Prepare(string path, ContextObject context)
         {
             var kind = TakeoverKind(path, Path.GetExtension(path)?.ToLowerInvariant());
+            if (kind == Takeover.Map)
+            {
+                context.Title = Path.GetFileName(path);
+                context.IsBusy = true;
+
+                // The window has to be sized for the picture and the picture has to
+                // exist before the window does, so this takeover does its work here
+                // rather than in View.
+                var thumbnail = ExtractThumbnail(path);
+                context.PreferredSize = thumbnail.Ok
+                    ? XMindView.PreferredSize(thumbnail.Width, thumbnail.Height)
+                    : XMindView.PreferredSize(0, 0);
+                context.CanResize = true;
+                return;
+            }
+
             if (kind != Takeover.None)
             {
                 context.Title = Path.GetFileName(path);
@@ -116,6 +138,7 @@ namespace QuickLook.Plugin.OfficeBake
                 case Takeover.Archive: return new System.Windows.Size(880, 580);
                 case Takeover.Mesh: return new System.Windows.Size(900, 660);
                 case Takeover.Book: return new System.Windows.Size(820, 900);
+                case Takeover.Map: return new System.Windows.Size(520, 380);
                 default: return new System.Windows.Size(900, 640);
             }
         }
@@ -172,6 +195,7 @@ namespace QuickLook.Plugin.OfficeBake
             Archive,
             Mesh,
             Book,
+            Map,
         }
 
         private static Takeover TakeoverKind(string path, string extension)
@@ -181,6 +205,7 @@ namespace QuickLook.Plugin.OfficeBake
             if (TorrentFormats.Contains(extension)) return Takeover.Torrent;
             if (MeshFormats.Contains(extension)) return Takeover.Mesh;
             if (BookFormats.Contains(extension)) return Takeover.Book;
+            if (MapFormats.Contains(extension)) return Takeover.Map;
 
             // gzip alone is a text preview in QuickLook; only .tar.gz / .tgz are
             // archive listings
@@ -213,6 +238,9 @@ namespace QuickLook.Plugin.OfficeBake
                     case Takeover.Book:
                         element = EpubView.Create(path, context);
                         break;
+                    case Takeover.Map:
+                        element = XMindView.Create(path, context, _thumbnail);
+                        break;
                     default:
                         element = null;
                         break;
@@ -226,7 +254,9 @@ namespace QuickLook.Plugin.OfficeBake
 
             context.ViewerContent = element;
             context.Title = Path.GetFileName(path);
-            context.PreferredSize = PreferredSizeFor(kind);
+            context.PreferredSize = kind == Takeover.Map && _thumbnail != null && _thumbnail.Ok
+                ? XMindView.PreferredSize(_thumbnail.Width, _thumbnail.Height)
+                : PreferredSizeFor(kind);
             context.CanResize = true;
             context.IsBusy = false;
             Log("View: takeover " + kind + " " + Path.GetFileName(path));
@@ -247,6 +277,8 @@ namespace QuickLook.Plugin.OfficeBake
                 Log("Cleanup: temp copy still locked, will be pruned later - " + _bakedPath);
 
             _bakedPath = null;
+
+            DeleteThumbnail();
         }
 
         /// <summary>Returns the temporary copy to preview, or null when untouched.</summary>
@@ -303,6 +335,77 @@ namespace QuickLook.Plugin.OfficeBake
             {
                 DeleteFile(valuesPath);
             }
+        }
+
+        /// <summary>
+        /// Asks the helper for the preview picture inside an .xmind package. Never
+        /// throws: a map saved without a picture, or one the helper cannot read,
+        /// still gets a window that says so instead of a silent no-preview.
+        /// </summary>
+        private XMindView.Thumbnail ExtractThumbnail(string path)
+        {
+            DeleteThumbnail();
+
+            var thumbnail = new XMindView.Thumbnail();
+            _thumbnail = thumbnail;
+
+            try
+            {
+                thumbnail.Path = NewTempPath(".png");
+
+                string stdout;
+                var exitCode = BakeRunner.TryRun(
+                    "xmind " + BakeRunner.QuotePath(path) + " " + BakeRunner.QuotePath(thumbnail.Path),
+                    out stdout);
+
+                var payload = XMindView.Parse(stdout);
+
+                // 0 = picture written, 1 = package has none, anything else = the
+                // helper could not read the file at all (it prints why)
+                if (exitCode == 0 && payload != null && payload.Width > 0 && payload.Height > 0)
+                {
+                    thumbnail.Width = payload.Width;
+                    thumbnail.Height = payload.Height;
+                }
+                else if (exitCode == 1)
+                {
+                    thumbnail.Failure = payload != null && !string.IsNullOrEmpty(payload.Failure)
+                        ? payload.Failure
+                        : "这个思维导图没有内嵌缩略图，只有源文件结构。";
+                }
+                else
+                {
+                    thumbnail.Failure = string.IsNullOrEmpty(stdout)
+                        ? "无法读取这个思维导图：qlbake 返回 " + exitCode
+                        : ViewKit.ErrorText(stdout);
+                }
+            }
+            catch (Exception e)
+            {
+                Log("Prepare: xmind extraction failed - " + e);
+                thumbnail.Failure = ViewKit.ErrorText(e.Message);
+            }
+
+            if (!thumbnail.Ok)
+            {
+                DeleteFile(thumbnail.Path);
+                thumbnail.Path = null;
+                Log("Prepare: xmind " + thumbnail.Failure + " " + Path.GetFileName(path));
+            }
+            else
+            {
+                Log("Prepare: xmind " + thumbnail.Width + "x" + thumbnail.Height + " " + Path.GetFileName(path));
+            }
+
+            return thumbnail;
+        }
+
+        private void DeleteThumbnail()
+        {
+            if (_thumbnail != null && !DeleteFile(_thumbnail.Path))
+                Log("Cleanup: thumbnail still locked, will be pruned later - " + _thumbnail.Path);
+
+            _thumbnail = null;
         }
 
         private static void Bypass(string path, ContextObject context)
