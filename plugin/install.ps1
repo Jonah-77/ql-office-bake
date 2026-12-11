@@ -7,13 +7,18 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$source = Join-Path $PSScriptRoot 'QuickLook.Plugin.OfficeBake\bin\Release'
+# Two layouts: a release package keeps the plugin folder next to this script, a
+# checkout keeps the built files under bin\Release.
+$source = Join-Path $PSScriptRoot 'QuickLook.Plugin.OfficeBake'
+if (-not (Test-Path -LiteralPath (Join-Path $source 'QuickLook.Plugin.OfficeBake.dll'))) {
+    $source = Join-Path $PSScriptRoot 'QuickLook.Plugin.OfficeBake\bin\Release'
+}
 $pluginsRoot = Join-Path $env:APPDATA 'pooi.moe\QuickLook\QuickLook.Plugin'
 $target = Join-Path $pluginsRoot 'QuickLook.Plugin.OfficeBake'
 $legacy = Join-Path $pluginsRoot 'QuickLook.Plugin.OfficeRotationFix'
 
 if (-not (Test-Path -LiteralPath (Join-Path $source 'QuickLook.Plugin.OfficeBake.dll'))) {
-    throw '未找到编译产物，请先执行 .\build.ps1'
+    throw "未找到编译产物（$source），请先执行 .\build.ps1，或解压完整发布包"
 }
 
 if (-not (Test-Path -LiteralPath $QuickLookExe)) {
