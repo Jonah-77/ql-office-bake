@@ -213,9 +213,7 @@ helper's own message.
 
 ## Install
 
-## Install
-
-Grab `ql-office-bake-v2.2.0.zip` from [Releases](https://github.com/Jonah-77/ql-office-bake/releases),
+Grab `ql-office-bake-v2.3.0.zip` from [Releases](https://github.com/Jonah-77/ql-office-bake/releases),
 copy the `QuickLook.Plugin.OfficeBake` folder into
 
 ```
