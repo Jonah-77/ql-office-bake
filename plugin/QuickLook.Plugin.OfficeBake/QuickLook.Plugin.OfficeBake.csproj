@@ -5,14 +5,16 @@
     <AssemblyName>QuickLook.Plugin.OfficeBake</AssemblyName>
     <RootNamespace>QuickLook.Plugin.OfficeBake</RootNamespace>
     <LangVersion>latest</LangVersion>
-    <AssemblyVersion>2.2.0.0</AssemblyVersion>
-    <FileVersion>2.2.0.0</FileVersion>
+    <AssemblyVersion>2.3.0.0</AssemblyVersion>
+    <FileVersion>2.3.0.0</FileVersion>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <OutputPath>bin\Release\</OutputPath>
     <!-- Where QuickLook is installed; override with -p:QuickLookDir=... -->
     <QuickLookDir Condition="'$(QuickLookDir)' == ''">D:\Program Files (x86)\QuickLook</QuickLookDir>
     <!-- The stock plugin whose renderer we delegate to; supplies Syncfusion + QuickLook.Common -->
     <OfficeViewerDir Condition="'$(OfficeViewerDir)' == ''">$(APPDATA)\pooi.moe\QuickLook\QuickLook.Plugin\QuickLook.Plugin.OfficeViewer</OfficeViewerDir>
+    <!-- Stock PDF viewer: supplies PdfiumViewer and the native pdfium library -->
+    <PDFViewerDir Condition="'$(PDFViewerDir)' == ''">$(QuickLookDir)\QuickLook.Plugin\QuickLook.Plugin.PDFViewer</PDFViewerDir>
     <!-- Native helper produced by a release cargo build -->
     <QlbakeExe Condition="'$(QlbakeExe)' == ''">$(MSBuildThisFileDirectory)..\..\target\release\qlbake.exe</QlbakeExe>
   </PropertyGroup>
@@ -35,6 +37,12 @@
     <Reference Include="PresentationCore" />
     <Reference Include="PresentationFramework" />
     <Reference Include="System.Xaml" />
+    <Reference Include="System.Drawing" />
+    <!-- rasterising the exported PDF page for the Word viewer -->
+    <Reference Include="PdfiumViewer">
+      <HintPath>$(PDFViewerDir)\PdfiumViewer.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
     <Reference Include="Syncfusion.XlsIO.Base">
       <HintPath>$(OfficeViewerDir)\Syncfusion.XlsIO.Base.dll</HintPath>
       <Private>False</Private>

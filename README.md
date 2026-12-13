@@ -10,6 +10,7 @@ installs upgrade in place; the scope is wider than the name.
 | Format | Stock preview on QuickLook 4.5 | Here |
 | --- | --- | --- |
 | `.docx` pictures with `rot` / `flipH` / `flipV` | lying flat, not mirrored | rotation and flips baked into pixels |
+| `.docx` page layout (borders, picture size) | re-flowed: cell frames gone, pictures stretched | the page as Word prints it |
 | `.xlsx` formulas without cached `<v>` | `0` | values computed, written back |
 | `.pptx` Chinese text | characters silently dropped | theme gets an `<a:ea>` face |
 | `.torrent` | `NullReferenceException`, generic card | own viewer: name, size, trackers, files |
@@ -33,6 +34,8 @@ QuickLook
        │    ├─ qlbake.exe formula   src.xlsx dst.xlsx v.json Rust: write them back
        │    ├─ qlbake.exe needs-ea-font deck.pptx            Rust: is the CJK slot empty?
        │    ├─ qlbake.exe pptx      src.pptx dst.pptx        Rust: fill the theme's <a:ea>
+       │    ├─ docx → PDF (WPS, else Word)                   export the printed page
+       │    ├─ PdfView                                       WPF: pdfium → bitmap, zoom + pan
        │    └─ QuickLook.Plugin.OfficeViewer (reflected) renders the temporary copy
        └─ Takeover: draw it ourselves
             ├─ qlbake.exe torrent  file.torrent           Rust: bencode → JSON
@@ -70,6 +73,31 @@ needed, and shifts `posOffset` so the picture keeps the centre Word gave it.
 180-degree rotations and plain flips keep their box; 90 and 270 swap width and
 height. A flip combined with a quarter turn is applied as mirror-then-rotate,
 which is what Word shows.
+
+### Word: the page is drawn as printed, not re-flowed
+
+The stock Word preview is only reachable when the host process matches the
+installed Office. QuickLook 4.6 ships a single 32-bit `QuickLook.exe` (its own
+`csproj` lists `x64` and `ARM64`, but the release package contains neither), and
+64-bit Office refuses to hand its preview handler to a 32-bit process. The
+OfficeViewer plugin then silently falls back to a Syncfusion rich-text layout,
+which re-flows the document: table cell borders (dashed or not) disappear and
+every picture is stretched to the text column, so the preview no longer looks
+like the sheet that comes out of the printer.
+
+So for `.docx`/`.docm` the shim stops trying to render XML and exports the file
+to PDF first (WPS `KWPS.Application`, falling back to `Word.Application`, cached
+under `%TEMP%\QuickLook\OfficeBake\docx-<hash>.pdf` keyed on path + mtime +
+size), then draws the page itself with pdfium. Two consequences worth knowing:
+
+- the preview shows exactly what Word prints, including dashed cell frames,
+  picture boxes and page breaks — the same pixels as "export to PDF";
+- the page is a bitmap, so the viewer has to do the things a PDF viewer does:
+  Ctrl+wheel zooms around the cursor (0.5–6×, 15% a notch), left-drag pans when
+  the page is larger than the window, and the sharp redraw happens on a worker
+  thread once the input settles, so neither scrolling nor zooming stalls.
+
+Set `QL_OFFICEBAKE_WORD_PDF=0` to fall back to the stock Word path.
 
 ### PowerPoint: the theme gets an East Asian font
 

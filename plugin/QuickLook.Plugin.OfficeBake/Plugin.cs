@@ -36,6 +36,7 @@ namespace QuickLook.Plugin.OfficeBake
         private static Type _innerType;
         private static bool _innerTypeSearched;
         private static bool _resolverHooked;
+        private static bool? _wordPdfEnabled;
 
         private object _inner;
         private MethodInfo _innerPrepare;
@@ -44,6 +45,7 @@ namespace QuickLook.Plugin.OfficeBake
 
         private string _bakedPath;
         private XMindView.Thumbnail _thumbnail;
+        private string _pdfPath;
 
         // Runs after the stock OfficeViewer (priority 0) and after any other
         // third-party viewer that claims the same formats.
@@ -122,6 +124,20 @@ namespace QuickLook.Plugin.OfficeBake
             }
 
             var inner = EnsureInner();
+
+            // QuickLook ships as a 32-bit process, so a 64-bit Office preview
+            // handler cannot load and OfficeViewer silently falls back to its own
+            // Syncfusion rich-text layout: no print layout, dashed cell borders
+            // gone, images stretched to the text column. Exporting the document the
+            // way Word/WPS would print it and drawing those pages keeps the preview
+            // identical to the paper copy.
+            if (WordFormats.Contains(Path.GetExtension(path)?.ToLowerInvariant() ?? string.Empty) &&
+                WordPdfEnabled() &&
+                PrepareWordPdf(path, context))
+            {
+                return;
+            }
+
             if (inner == null) Bypass(path, context);
             else _innerPrepare?.Invoke(inner, new object[] { path, context });
         }
@@ -159,6 +175,9 @@ namespace QuickLook.Plugin.OfficeBake
                 return;
             }
 
+            if (WordFormats.Contains(Path.GetExtension(path)?.ToLowerInvariant() ?? string.Empty) && TryViewWordPdf(path, context))
+                return;
+
             var openPath = path;
             try
             {
@@ -187,6 +206,246 @@ namespace QuickLook.Plugin.OfficeBake
 
             context.Title = Path.GetFileName(path);
         }
+
+        /// <summary>
+        /// Word previews go through the print layout instead of OfficeViewer's own
+        /// renderer, unless the switch was turned off for troubleshooting.
+        /// </summary>
+        private static bool WordPdfEnabled()
+        {
+            if (_wordPdfEnabled.HasValue) return _wordPdfEnabled.Value;
+
+            var flag = Environment.GetEnvironmentVariable("QL_OFFICEBAKE_WORD_PDF");
+            _wordPdfEnabled = !(flag == "0" || string.Equals(flag, "false", StringComparison.OrdinalIgnoreCase));
+            return _wordPdfEnabled.Value;
+        }
+
+        private bool PrepareWordPdf(string path, ContextObject context)
+        {
+            if (!WordPdfEnabled()) return false;
+
+            context.Title = Path.GetFileName(path);
+            context.IsBusy = true;
+            context.CanResize = true;
+
+            var pdf = ConvertWordToPdf(path);
+            if (string.IsNullOrEmpty(pdf)) return false;
+
+            _pdfPath = pdf;
+            try
+            {
+                // A page-shaped window is taller than a laptop screen once the sheet
+                // is A4, so it is scaled down to fit the desktop; otherwise the
+                // preview opens with its frame off screen and resizing fights it.
+                var page = PdfView.PagePreferredSize(pdf);
+                var work = System.Windows.SystemParameters.WorkArea;
+                var maxWidth = Math.Max(560, work.Width * 0.85);
+                var maxHeight = Math.Max(480, work.Height * 0.88);
+
+                var fit = Math.Min(1.0, Math.Min(maxWidth / page.Width, maxHeight / page.Height));
+                context.PreferredSize = new System.Windows.Size(
+                    Math.Round(page.Width * fit), Math.Round(page.Height * fit));
+            }
+            catch (Exception e)
+            {
+                Log("Prepare: page size unavailable - " + e.Message);
+            }
+
+            Log("Prepare: word as pdf " + Path.GetFileName(path));
+            return true;
+        }
+
+        private bool TryViewWordPdf(string path, ContextObject context)
+        {
+            if (!WordPdfEnabled()) return false;
+
+            if (string.IsNullOrEmpty(_pdfPath) || !File.Exists(_pdfPath))
+            {
+                var export = ConvertWordToPdf(path);
+                if (string.IsNullOrEmpty(export)) return false;
+                _pdfPath = export;
+            }
+
+            try
+            {
+                // The page is rasterised at exactly the size it occupies on screen,
+                // so it is never magnified from a smaller bitmap.
+                context.ViewerContent = PdfView.Create(_pdfPath);
+                context.Title = Path.GetFileName(path);
+                context.IsBusy = false;
+                Log("View: word as pdf " + Path.GetFileName(path));
+                return true;
+            }
+            catch (Exception e)
+            {
+                Log("View: pdf rendering failed - " + e);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Exports the document with WPS first and Word second, caching the result
+        /// next to the temporary copies so paging through a folder stays instant.
+        /// </summary>
+        private static string ConvertWordToPdf(string source)
+        {
+            string stamp;
+            try
+            {
+                stamp = File.GetLastWriteTimeUtc(source).Ticks + "-" + new FileInfo(source).Length;
+            }
+            catch
+            {
+                stamp = "0";
+            }
+
+            var directory = TempDirectory();
+            var target = Path.Combine(directory, "docx-" + ShortHash(source.ToLowerInvariant() + "|" + stamp) + ".pdf");
+            if (File.Exists(target)) return target;
+
+            try
+            {
+                Directory.CreateDirectory(directory);
+            }
+            catch (Exception e)
+            {
+                Log("Pdf: temp directory unavailable - " + e.Message);
+                return null;
+            }
+
+            foreach (var progId in new[] { "KWPS.Application", "Word.Application" })
+            {
+                var staging = target + "." + Guid.NewGuid().ToString("N") + ".part";
+                try
+                {
+                    if (!ExportWith(progId, source, staging)) continue;
+
+                    if (File.Exists(target)) DeleteFile(target);
+                    File.Move(staging, target);
+                    Log("Pdf: exported with " + progId + " " + Path.GetFileName(source));
+                    return target;
+                }
+                catch (Exception e)
+                {
+                    Log("Pdf: " + progId + " failed - " + e.Message);
+                }
+                finally
+                {
+                    DeleteFile(staging);
+                }
+            }
+
+            return null;
+        }
+
+        private static bool ExportWith(string progId, string source, string target)
+        {
+            object app = null;
+            try
+            {
+                var type = Type.GetTypeFromProgID(progId, false);
+                if (type == null) return false;
+
+                app = Activator.CreateInstance(type);
+                TrySet(app, "Visible", false);
+                TrySet(app, "DisplayAlerts", 0);
+
+                var documents = type.InvokeMember("Documents", BindingFlags.GetProperty, null, app, null);
+                object document = null;
+                try
+                {
+                    document = documents.GetType().InvokeMember("Open", BindingFlags.InvokeMethod, null, documents, new object[] { source });
+
+                    var documentType = document.GetType();
+                    try
+                    {
+                        var fields = documentType.InvokeMember("Fields", BindingFlags.GetProperty, null, document, null);
+                        fields.GetType().InvokeMember("Update", BindingFlags.InvokeMethod, null, fields, null);
+                    }
+                    catch
+                    {
+                        // ignored: page fields only
+                    }
+
+                    try
+                    {
+                        documentType.InvokeMember("ExportAsFixedFormat", BindingFlags.InvokeMethod, null, document, new object[] { target, 17 });
+                    }
+                    catch
+                    {
+                        documentType.InvokeMember("SaveAs", BindingFlags.InvokeMethod, null, document, new object[] { target, 17 });
+                    }
+
+                    try
+                    {
+                        documentType.InvokeMember("Saved", BindingFlags.SetProperty, null, document, new object[] { true });
+                    }
+                    catch
+                    {
+                        // ignored
+                    }
+                }
+                finally
+                {
+                    if (document != null)
+                    {
+                        try
+                        {
+                            document.GetType().InvokeMember("Close", BindingFlags.InvokeMethod, null, document, new object[] { 0 });
+                        }
+                        catch
+                        {
+                            // ignored
+                        }
+                    }
+                }
+
+                return File.Exists(target) && new FileInfo(target).Length > 1024;
+            }
+            catch (Exception e)
+            {
+                Log("Pdf: " + progId + " - " + e.Message);
+                return false;
+            }
+            finally
+            {
+                if (app != null)
+                {
+                    try
+                    {
+                        app.GetType().InvokeMember("Quit", BindingFlags.InvokeMethod, null, app, null);
+                    }
+                    catch
+                    {
+                        // ignored
+                    }
+                }
+            }
+        }
+
+        private static void TrySet(object target, string name, object value)
+        {
+            try
+            {
+                target.GetType().InvokeMember(name, BindingFlags.SetProperty, null, target, new[] { value });
+            }
+            catch
+            {
+                // ignored: not every host exposes Visible / DisplayAlerts
+            }
+        }
+
+        private static string ShortHash(string text)
+        {
+            using (var sha = System.Security.Cryptography.SHA1.Create())
+            {
+                var bytes = sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(text));
+                var builder = new System.Text.StringBuilder(20);
+                for (var i = 0; i < 10; i++) builder.Append(bytes[i].ToString("x2"));
+                return builder.ToString();
+            }
+        }
+
 
         private enum Takeover
         {
@@ -267,6 +526,15 @@ namespace QuickLook.Plugin.OfficeBake
             try
             {
                 _innerCleanup?.Invoke(_inner, null);
+            }
+            catch
+            {
+                // ignored
+            }
+
+            try
+            {
+                PdfView.Close();
             }
             catch
             {
@@ -465,11 +733,18 @@ namespace QuickLook.Plugin.OfficeBake
             if (!string.IsNullOrEmpty(own)) yield return own;
 
             var baseDirectory = AppDomain.CurrentDomain.BaseDirectory;
+            yield return baseDirectory;
+            yield return Path.Combine(baseDirectory, "QuickLook.Plugin", "QuickLook.Plugin.PDFViewer");
+            yield return Path.Combine(baseDirectory, "QuickLook.Plugin", "QuickLook.Plugin.HtmlViewer");
             yield return Path.Combine(baseDirectory, "QuickLook.Plugin", "QuickLook.Plugin.OfficeViewer");
 
-            yield return Path.Combine(
+            var plugins = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "pooi.moe", "QuickLook", "QuickLook.Plugin", "QuickLook.Plugin.OfficeViewer");
+                "pooi.moe", "QuickLook", "QuickLook.Plugin");
+
+            yield return Path.Combine(plugins, "QuickLook.Plugin.PDFViewer");
+            yield return Path.Combine(plugins, "QuickLook.Plugin.HtmlViewer");
+            yield return Path.Combine(plugins, "QuickLook.Plugin.OfficeViewer");
         }
 
         private object EnsureInner()
